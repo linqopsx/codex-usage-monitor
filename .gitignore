@@ -1,9 +1,9 @@
 # Dependencies
 node_modules/
 
-# Built frontend bundles (generated via `pnpm run build`)
-app.js
-app.css
+# Built frontend bundles at repository root (generated via `pnpm run build`)
+/app.js
+/app.css
 
 # Local runtime state & logs
 data/
