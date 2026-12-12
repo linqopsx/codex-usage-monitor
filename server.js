@@ -1,0 +1,155 @@
+'use strict'
+const fs = require('node:fs')
+const path = require('node:path')
+const http = require('node:http')
+const { createScanner } = require('./backend/session-parser')
+const { getPricingCatalog } = require('./backend/pricing')
+const { createSettingsStore } = require('./backend/settings-store')
+
+const host = '127.0.0.1'
+const assets = new Map([
+  ['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/app.css', ['app.css', 'text/css']]
+])
+const favicon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#3b96ff"/><path d="M6 17h5l3-9 4 16 3-9h5" stroke="white" stroke-width="2" fill="none"/></svg>'
+
+function json(res, value, status = 200) {
+  const body = JSON.stringify(value)
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(body)
+}
+
+async function readSettings(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > 65536) return null
+    chunks.push(chunk)
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value
+  } catch { /* invalid JSON */ }
+  return null
+}
+
+function overview(result, settings) {
+  const sessions = result.sessions.map(({ steps, turns, ...s }) => ({ ...s,
+    turns: turns.map(({ toolCalls, ...turn }) => turn) }))
+  // Retain compact rows for /data clients.
+  const rows = sessions.map(s => ({ id: s.id, name: s.name, at: s.updatedAt, model: s.model,
+    source: s.source, cap: s.contextWindow, input: s.lastInputTokens, usage: s.usage,
+    limits: s.limits, plan: s.plan, quotaAt: s.quotaAt,
+    turns: s.turns.map(t => ({ at: t.updatedAt, model: t.model, u: t.usage, ms: t.durationMs, ttft: t.ttftMs })) }))
+  return { ...result, sessions, rows, uptimeSec: Math.floor(process.uptime()), settings,
+    pricingCatalog: getPricingCatalog(settings.pricingOverrides) }
+}
+
+const columns = ['sessionId', 'name', 'project', 'source', 'turnId', 'updatedAt', 'model', 'inputTokens',
+  'cachedInputTokens', 'cacheWriteInputTokens', 'outputTokens', 'reasoningOutputTokens', 'totalTokens',
+  'costUsd', 'savedUsd', 'durationMs', 'ttftMs', 'tps', 'toolCallCount']
+
+function csvCell(value) {
+  if (typeof value === 'number') return String(value)
+  let cell = String(value ?? '')
+  if (/^\s*[=+@-]/.test(cell)) cell = "'" + cell
+  return `"${cell.replaceAll('"', '""')}"`
+}
+
+function exportUsage(res, result, params) {
+  const format = params.get('format') ?? 'csv', source = params.get('source') ?? 'all'
+  const bounded = params.has('from') || params.has('to')
+  const range = params.get('range') ?? (bounded ? 'custom' : '7d')
+  if (!['csv', 'json'].includes(format) || !/^(all|custom|[1-9]\d{0,3}d)$/.test(range) ||
+      !['all', 'vscode', 'exec', 'subagent', 'cli', 'terminal'].includes(source)) return json(res, { error: 'Invalid export options' }, 400)
+  function bound(name, fallback) {
+    const raw = params.get(name)
+    if (raw === null) return fallback
+    return /^\d+$/.test(raw) && Number(raw) <= 8640000000000000 ? Number(raw) : NaN
+  }
+  const since = bound('from', range.endsWith('d') ? result.now - parseInt(range, 10) * 86400000 : -Infinity)
+  const until = bound('to', Infinity)
+  if (!(since <= until) || (range === 'custom' && !bounded)) return json(res, { error: 'Invalid export interval' }, 400)
+  const rows = []
+  for (const s of result.sessions) {
+    if (source === 'terminal' ? !['cli', 'exec'].includes(s.source) : source !== 'all' && source !== s.source) continue
+    for (const t of s.turns) {
+      const at = Date.parse(t.updatedAt)
+      if (!(since <= at && at <= until)) continue
+      rows.push({ sessionId: s.id, name: s.name, project: s.project, source: s.source, turnId: t.turnId,
+        updatedAt: t.updatedAt, model: t.model, ...t.usage, costUsd: t.costUsd, savedUsd: t.savedUsd,
+        durationMs: t.durationMs, ttftMs: t.ttftMs, tps: t.tps, toolCallCount: t.toolCallCount })
+    }
+  }
+  res.setHeader('Content-Disposition', `attachment; filename="codex-usage-${range}.${format}"`)
+  if (format === 'json') return json(res, rows)
+  const lines = [columns.join(','), ...rows.map(row => columns.map(key => csvCell(row[key])).join(','))]
+  res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8' }).end(lines.join('\r\n') + '\r\n')
+}
+
+function createServer({ scanner = createScanner(), store = createSettingsStore() } = {}) {
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    const { headers, method } = req
+    const port = req.socket.localPort
+    if (![`${host}:${port}`, `localhost:${port}`].includes(headers.host)) return res.writeHead(403).end()
+    const origin = `http://${headers.host}`
+    let url
+    try { url = new URL(req.url, origin) } catch { return res.writeHead(400).end() }
+    const route = url.pathname
+    if (route.startsWith('/api/') || route === '/data') {
+      const site = headers['sec-fetch-site']
+      if ((site && site !== 'same-origin' && site !== 'none') || (headers.origin && headers.origin !== origin)) {
+        return res.writeHead(403).end()
+      }
+    }
+    try {
+      if (method === 'POST') {
+        if (route === '/api/shutdown') {
+          json(res, { ok: true })
+          setTimeout(() => server.close(), 150)
+          return
+        }
+        if (route === '/api/settings') {
+          const patch = await readSettings(req)
+          if (!patch) return json(res, { error: 'Expected a settings object up to 64 KiB' }, 400)
+          return json(res, store.save(patch))
+        }
+        if (route === '/api/rescan') {
+          const { sessions, safety, account, accounts, ...stats } = await scanner.scan(store.get().pricingOverrides, true)
+          return json(res, { ...stats, sessionCount: sessions.length, safetyCalls: safety.totalCalls })
+        }
+      }
+      if (method !== 'GET') return res.writeHead(405).end()
+      if (route === '/health') return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('usage-monitor')
+      if (route === '/favicon.ico') return res.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(favicon)
+      if (assets.has(route)) {
+        const [file, type] = assets.get(route)
+        const body = await fs.promises.readFile(path.join(__dirname, file))
+        return res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(body)
+      }
+      const settings = store.get()
+      if (route === '/api/settings') return json(res, settings)
+      if (route === '/api/overview' || route === '/data') {
+        return json(res, overview(await scanner.scan(settings.pricingOverrides), settings))
+      }
+      if (route === '/api/export') return exportUsage(res, await scanner.scan(settings.pricingOverrides), url.searchParams)
+      if (route.startsWith('/api/session/')) {
+        const id = decodeURIComponent(route.slice('/api/session/'.length))
+        const result = await scanner.scan(settings.pricingOverrides)
+        const session = result.sessions.find(s => s.id === id)
+        if (session) return json(res, session)
+      }
+      return json(res, { error: 'Not found' }, 404)
+    } catch (error) {
+      if (error instanceof URIError) return res.writeHead(400).end()
+      console.error(error)
+      return json(res, { error: 'Internal server error' }, 500)
+    }
+  })
+  return server
+}
+
+if (require.main === module) createServer().listen(Number(process.env.USAGE_PORT || 48731), host)
+module.exports = { createServer }

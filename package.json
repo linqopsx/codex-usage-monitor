@@ -1,0 +1,36 @@
+{
+  "name": "codex-usage-monitor",
+  "version": "1.0.0",
+  "description": "Local-first real-time usage, speed, context window, and quota pace monitor for OpenAI Codex (Desktop & CLI).",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/linqopsx/codex-usage-monitor.git"
+  },
+  "homepage": "https://github.com/linqopsx/codex-usage-monitor#readme",
+  "keywords": [
+    "codex",
+    "openai",
+    "usage-monitor",
+    "token-tracker",
+    "quota-monitor",
+    "dashboard",
+    "react",
+    "lec-ui"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "build": "esbuild src/main.jsx --bundle --minify --outfile=app.js --loader:.woff2=dataurl --loader:.svg=dataurl --jsx=automatic",
+    "test": "node --test tests/backend.test.mjs"
+  },
+  "dependencies": {
+    "@lec-space/icons": "^1.4.0",
+    "@lec-space/ui": "^0.7.1",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}
