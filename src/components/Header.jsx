@@ -78,7 +78,9 @@ export function Header({ overview, auto, pinned, pin, view, navigate, paused, se
           <IconButton size="xs" className="shell-action" aria-label="手动刷新" title="刷新" onClick={refresh}><RefreshCw size={15} /></IconButton>
         </Group>
       </div>
-      <GlassTabs size="sm" aria-label="主导航" options={tabs} value={view} onValueChange={navigate} className="main-tabs" />
+      <div className="tabs-clip">
+        <GlassTabs size="sm" aria-label="主导航" options={tabs} value={view} onValueChange={navigate} className="main-tabs" />
+      </div>
     </div>
   </header>
 }
