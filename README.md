@@ -73,7 +73,59 @@ pnpm install --frozen-lockfile
 pnpm run build
 ```
 
-### 启动运行
+## 作为 Codex 插件安装（自动保活 + Skill）
+
+### 一键安装
+
+在已安装依赖的源码目录运行：
+
+```bash
+pnpm run install:plugin
+```
+
+安装器会在缺少 `app.js` 或 `app.css` 时自动构建，将运行文件复制到 `${CODEX_HOME}/plugins/codex-usage-monitor`（默认 `~/.codex/plugins/codex-usage-monitor`），再原子更新 `~/.agents/plugins/marketplace.json`，保留其他插件。前端已打包，运行时只需 Node.js 24+，无需 `node_modules`。源码目录里的本地设置和日志不会随插件复制。
+
+在 Codex Desktop 的插件面板或 CLI 的 `/plugins` 中找到 **Codex Usage Monitor**，安装并启用；若客户端提示，请在 `/hooks` 中审阅并信任该钩子，然后新建会话。`SessionStart` 在启动、恢复、清空或压缩会话时检查 <http://127.0.0.1:48731/> 的服务，按需启动后台进程，失败也会放行会话。它不轮询工具调用；手动停服后，下次触发会再次启动。
+
+对 Codex 说「打开用量监控面板」即可通过内置 `codex-usage-monitor` Skill 打开网页。**面板使用 Codex Desktop 内置浏览器预览，不注入原生侧栏**。问「每周配额还够用多久？」或「最近 7 天花了多少钱？」时，Skill 直接在对话中报告结果。
+
+### 手动安装
+
+1. 在源码目录执行 `node scripts/install-codex-plugin.mjs --no-build`，仅将已构建的运行包复制到 `~/.codex/plugins/codex-usage-monitor/`。也可手工复制 `.codex-plugin/`、`assets/`、`hooks/`、`skills/`、`bin/`、`backend/` 和 `server.js`、`index.html`、`app.js`、`app.css`、`Start.ps1`、`LICENSE`、`README.md`、`package.json`。
+2. 创建 `~/.agents/plugins/marketplace.json`，已有文件时仅合并 `plugins` 中的条目。`source.path` 相对于市场根目录（此处为用户主目录），以 `./` 开头。使用自定义路径时请相应调整。
+
+```json
+{
+  "name": "local",
+  "plugins": [{
+    "name": "codex-usage-monitor",
+    "source": { "source": "local", "path": "./.codex/plugins/codex-usage-monitor" },
+    "category": "Developer Tools",
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" }
+  }]
+}
+```
+
+3. 同上，在 Codex 中安装并启用插件，开启新会话。更新时重新打包、安装并重启服务。
+
+安装器支持 `--dir <插件目标目录>`、`--name <插件名>`、`--register`、`--marketplace <JSON 路径>` 和 `--dry-run`（只预览，不构建或写入）。注册时目标目录应位于市场根目录内。
+
+### 插件 CLI
+
+在插件目录或源码目录运行（也可使用已加入 PATH 的 `codex-usage-monitor` 命令）：
+
+```bash
+node bin/codex-usage-monitor.js ensure
+node bin/codex-usage-monitor.js status --json
+node bin/codex-usage-monitor.js summary --range 7d --source terminal --json
+node bin/codex-usage-monitor.js open --compact
+node bin/codex-usage-monitor.js stop
+node bin/codex-usage-monitor.js --help
+```
+
+`status` 和 `summary` 直接读取本地日志，去掉 `--json` 可看简报。范围支持 `today|cycle5h|cycle7d|7d|14d|30d|all`，来源支持 `all|vscode|cli|exec|terminal|subagent`（`terminal` 合并 CLI 和 exec；Guardian 按同一时间段的全部来源单列）。服务端口可用 `USAGE_PORT` 或 `--port` 指定。Windows 下 `open --compact` 使用紧凑应用窗，`--browser` 改用默认浏览器。
+
+## 独立启动运行
 
 #### 方式 A：Windows 独立应用窗启动器（推荐）
 `Start.ps1` 会自动在后台拉起本地服务，并优先调用本机 Edge / Chrome 以**无地址栏独立小窗（`--app`）**打开：
@@ -118,6 +170,12 @@ pnpm start
 
 ```text
 codex-usage-monitor/
+├── .codex-plugin/plugin.json  # Codex 插件清单
+├── assets/                    # 插件图标与网站图标
+├── hooks/                     # SessionStart 钩子配置
+├── skills/                    # Codex 用量监控 Skill
+├── bin/                       # 保活脚本与跨平台 CLI
+├── scripts/                   # 本地插件安装器
 ├── server.js                  # 零框架 Node.js 回环 HTTP 服务与安全中间件
 ├── Start.ps1                  # Windows 独立应用窗与后台服务生命周期启动器
 ├── index.html                 # 前端宿主入口
@@ -125,16 +183,19 @@ codex-usage-monitor/
 │   ├── session-parser.js      # 增量 .jsonl 日志扫描、CLI 标题提取、上下文估算与安全审查去重
 │   ├── pricing.js             # 模型单价表、长上下文分档、缓存节省与用户覆盖计算
 │   ├── quota-pace.js          # 5h / 周限配额消耗速率与耗尽预测引擎
+│   ├── consumption.mjs        # 面板与 CLI 共用的统计逻辑
+│   ├── format.mjs             # 格式化与时间区间
 │   └── settings-store.js      # 原子持久化配置存储（data/settings.json）
 ├── src/
 │   ├── main.jsx               # React 19 根入口与主题/字号同步
 │   ├── hooks/useMonitorData.js# 轮询调度、页面可见性暂停与会话明细加载
 │   ├── components/            # 两行紧凑顶栏、可搜索来源过滤选择器与通用组件
 │   ├── views/                 # 四大视图（Overview / Consumption / Details / Settings）
-│   ├── utils/                 # 格式化、区间计算与统计聚合
+│   ├── utils/                 # 前端格式化工具入口
 │   └── styles/app.css         # 响应式布局与 --lg-* Token 主题样式
 └── tests/
-    └── backend.test.mjs       # 单元与本地回环 HTTP 集成测试
+    ├── backend.test.mjs       # 单元与本地回环 HTTP 集成测试
+    └── plugin.test.mjs        # 临时目录内验证插件安装、保活和 CLI
 ```
 
 ---
@@ -143,7 +204,7 @@ codex-usage-monitor/
 
 ```bash
 pnpm test
-# 等价于 node --test tests/backend.test.mjs
+# 等价于 node --test tests/*.test.mjs
 ```
 
 ---

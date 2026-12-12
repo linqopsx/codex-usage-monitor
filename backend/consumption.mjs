@@ -1,4 +1,17 @@
-import { fmtDate, fmtTime } from './format'
+import { fmtDate, fmtTime } from './format.mjs'
+
+// Guardian reviews are deduplicated by the scanner and independent of the conversation source.
+export function summarizeGuardian(events, { from, to }) {
+  const total = { calls: 0, tokens: 0, costUsd: 0 }
+  for (const event of events) {
+    const at = Date.parse(event.at)
+    if (!(from <= at && at <= to)) continue
+    total.calls++
+    total.tokens += event.tokens
+    total.costUsd += event.costUsd
+  }
+  return total
+}
 
 function totals() {
   return { calls: 0, toolCalls: 0, costUsd: 0, savedUsd: 0,

@@ -10,7 +10,7 @@ import { DonutChart } from '@lec-space/ui/charts/donut'
 import { Download, Folder, ListOrdered, ShieldCheck } from '@lec-space/icons/ui'
 import { Choices, Metric, ModelsTable, Panel } from '../components/Common'
 import { fmtCurrency, fmtDate, fmtPercent, fmtTokens, getRangeBounds, hitRate } from '../utils/format'
-import { summarize } from '../utils/consumption'
+import { summarize, summarizeGuardian } from '../../backend/consumption.mjs'
 
 const ranges = { cycle5h: '当前5h', cycle7d: '当前周', today: '今天', '7d': '7天', '14d': '14天', '30d': '30天', all: '全部', custom: '自定义' }
 const sources = { all: '全部', vscode: 'Desktop', terminal: 'CLI', subagent: '子代理' }
@@ -44,16 +44,11 @@ function Ranking({ items, inspect, money, amount }) {
 }
 
 function GuardianSafetyCard({ events, bounds, normal, money }) {
-  const reviews = events.filter(e => {
-    const at = Date.parse(e.at)
-    return at >= bounds.from && at <= bounds.to
-  })
-  const tokens = reviews.reduce((sum, e) => sum + e.tokens, 0)
-  const cost = reviews.reduce((sum, e) => sum + e.costUsd, 0)
+  const { calls, tokens, costUsd } = summarizeGuardian(events, bounds)
   return <Panel title="后台安全审查" icon={ShieldCheck} className="full">
     <div className="metrics summary">
-      <Metric label="审查调用" value={reviews.length} /><Metric label="总 Token" value={fmtTokens(tokens)} />
-      <Metric label="预估费用" value={money(cost)} /><Metric label="相对常规 Token" value={fmtPercent(normal ? 100 * tokens / normal : null)} />
+      <Metric label="审查调用" value={calls} /><Metric label="总 Token" value={fmtTokens(tokens)} />
+      <Metric label="预估费用" value={money(costUsd)} /><Metric label="相对常规 Token" value={fmtPercent(normal ? 100 * tokens / normal : null)} />
     </div>
     <small>codex-auto-review / Guardian 后台审查单独统计，不计入常规对话或导出。占比按同一时段全部来源的常规 Token 计算。</small>
   </Panel>

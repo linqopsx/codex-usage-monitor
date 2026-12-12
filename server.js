@@ -8,9 +8,21 @@ const { createSettingsStore } = require('./backend/settings-store')
 
 const host = '127.0.0.1'
 const assets = new Map([
+  ['/favicon.ico', ['assets/logo.svg', 'image/svg+xml']],
   ['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/app.css', ['app.css', 'text/css']]
 ])
-const favicon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#3b96ff"/><path d="M6 17h5l3-9 4 16 3-9h5" stroke="white" stroke-width="2" fill="none"/></svg>'
+const setupPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex Usage Monitor · 构建面板</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.6 system-ui,sans-serif }
+  body { max-width: 34rem; margin: 12vh auto; padding: 0 1.25rem }
+  h1 { font-size: 1.5rem } code { display: block; padding: 1rem; border-radius: .75rem; background: #3b96ff20 }
+</style>
+<img src="/favicon.ico" width="48" height="48" alt="">
+<h1>Codex Usage Monitor</h1><p>本地服务已启动。请在源码目录运行以下命令构建监控面板：</p>
+<code>pnpm install && pnpm run build</code>
+<p>构建完成后，<a href="/">重新加载面板</a>。</p></html>`
 
 function json(res, value, status = 200) {
   const body = JSON.stringify(value)
@@ -123,7 +135,9 @@ function createServer({ scanner = createScanner(), store = createSettingsStore()
       }
       if (method !== 'GET') return res.writeHead(405).end()
       if (route === '/health') return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('usage-monitor')
-      if (route === '/favicon.ico') return res.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(favicon)
+      if (route === '/' && !fs.existsSync(path.join(__dirname, 'app.js'))) {
+        return res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8' }).end(setupPage)
+      }
       if (assets.has(route)) {
         const [file, type] = assets.get(route)
         const body = await fs.promises.readFile(path.join(__dirname, file))

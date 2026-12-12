@@ -1,0 +1,28 @@
+{
+  "name": "codex-usage-monitor",
+  "version": "1.1.0",
+  "description": "Local-first real-time usage, speed, context window, and quota pace monitor for OpenAI Codex (Desktop & CLI).",
+  "author": { "name": "linqopsx" },
+  "homepage": "https://github.com/linqopsx/codex-usage-monitor",
+  "repository": "https://github.com/linqopsx/codex-usage-monitor",
+  "license": "GPL-3.0-only",
+  "keywords": ["codex", "usage-monitor", "token-tracker", "quota", "dashboard", "cost"],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Codex Usage Monitor",
+    "shortDescription": "Real-time Codex usage, speed, context, and quota pace dashboard.",
+    "longDescription": "Local-first companion dashboard and CLI for OpenAI Codex. Tracks live TPS, TTFT, 5-part context window composition, 5h/weekly quota pace predictions, estimated API cost & cache savings, and deduplicated Guardian background safety reviews.",
+    "developerName": "linqopsx",
+    "category": "Developer Tools",
+    "capabilities": ["Interactive", "Read"],
+    "websiteURL": "https://github.com/linqopsx/codex-usage-monitor",
+    "defaultPrompt": [
+      "打开 Codex Usage Monitor 用量监控面板",
+      "查看当前 5 小时和每周剩余额度及消耗速率预测",
+      "统计我最近 7 天的 Codex Token 消耗与预估费用"
+    ],
+    "brandColor": "#3B96FF",
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/logo.svg"
+  }
+}
