@@ -12,7 +12,7 @@ const bundles = ['app.js', 'app.css']
 const files = [manifest, 'assets/logo.svg', 'hooks/hooks.json', 'skills/codex-usage-monitor/SKILL.md',
   'bin/ensure-server.js', 'bin/codex-usage-monitor.js', 'backend/pricing.js', 'backend/session-parser.js',
   'backend/settings-store.js', 'backend/quota-pace.js', 'backend/format.mjs', 'backend/consumption.mjs',
-  'server.js', 'index.html', ...bundles, 'Start.ps1', 'LICENSE', 'README.md', 'package.json']
+  'server.js', 'index.html', ...bundles, 'Start.ps1', 'scripts/dock-follower.ps1', 'LICENSE', 'README.md', 'package.json']
 
 function checkBundles(options) {
   const built = () => bundles.every(file => fs.statSync(path.join(root, file), { throwIfNoEntry: false })?.isFile())

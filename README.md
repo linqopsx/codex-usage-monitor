@@ -97,7 +97,9 @@ Codex Desktop 的内置浏览器跟随当前会话，新建聊天时可能重置
 node bin/codex-usage-monitor.js open --dock-right --top-most
 ```
 
-Edge / Chrome 独立窗贴在主屏工作区右侧，避开任务栏，默认宽 420 逻辑像素（150% 缩放时为 630 物理像素）。`-TopMost` 让它在 Codex 前方保持可见。再次运行会还原并聚焦已有监控窗；用 `-DockRight` 可将移走的窗口重新贴边。
+`-DockRight` 让 Edge / Chrome 独立窗紧贴 Codex Desktop 右侧，按可见边框对齐顶部和高度，随 Codex 移动、缩放、最小化和还原。切回 Codex 时，监控窗会一起显示，不抢键盘焦点。默认宽 420 逻辑像素（150% 缩放时为 630 物理像素）；右侧空间不足时，监控窗会覆盖在当前屏幕工作区右侧。`-TopMost` 可让它始终置顶。
+
+Codex 未运行时，监控窗先贴主屏右侧，待 Codex 启动或重启后自动吸附。使用 `-DockRight -NoFollow` 只定位一次，或用 `-DockRight -ScreenEdge` 固定在主屏右侧。关闭监控窗或运行 `./Start.ps1 -Stop` 即可结束后台跟随。
 
 **自动打开（默认关闭）**：在插件运行的看板中，进入「控制中心 → 常规与外观」，开启「首次保活自动弹侧栏窗」。仅当 `SessionStart` 刚启动服务时才会异步打开侧栏。服务运行期间，新聊天不会抢焦点，手动关窗后也不会反复弹出。可用环境变量 `CODEX_USAGE_MONITOR_NO_AUTO_OPEN=1` 临时禁用。
 
@@ -105,7 +107,7 @@ Edge / Chrome 独立窗贴在主屏工作区右侧，避开任务栏，默认宽
 
 ### 手动安装
 
-1. 在源码目录执行 `node scripts/install-codex-plugin.mjs --no-build`，仅将已构建的运行包复制到 `~/.codex/plugins/codex-usage-monitor/`。也可手工复制 `.codex-plugin/`、`assets/`、`hooks/`、`skills/`、`bin/`、`backend/` 和 `server.js`、`index.html`、`app.js`、`app.css`、`Start.ps1`、`LICENSE`、`README.md`、`package.json`。
+1. 在源码目录执行 `node scripts/install-codex-plugin.mjs --no-build`，仅将已构建的运行包复制到 `~/.codex/plugins/codex-usage-monitor/`。也可手工复制 `.codex-plugin/`、`assets/`、`hooks/`、`skills/`、`bin/`、`backend/` 和 `server.js`、`index.html`、`app.js`、`app.css`、`Start.ps1`、`scripts/dock-follower.ps1`、`LICENSE`、`README.md`、`package.json`。
 2. 创建 `~/.agents/plugins/marketplace.json`，已有文件时仅合并 `plugins` 中的条目。`source.path` 相对于市场根目录（此处为用户主目录），以 `./` 开头。使用自定义路径时请相应调整。
 
 ```json
@@ -170,14 +172,16 @@ node bin/codex-usage-monitor.js --help
 | 参数 | 说明 |
 | --- | --- |
 | `-Compact` | 以 `420×860` 侧边栏尺寸打开独立应用窗 |
-| `-DockRight` | 使用主屏工作区全高，贴右侧打开或重新定位已有窗口 |
+| `-DockRight` | 吸附到 Codex Desktop 右侧并实时跟随；未检测到 Codex 时贴主屏右侧 |
+| `-NoFollow` | 配合 `-DockRight` 使用，只定位一次并结束已有跟随 |
+| `-ScreenEdge` | 固定在主屏工作区右侧，不跟随 Codex，可与 `-NoFollow` 组合 |
 | `-Width <整数>` | 逻辑像素宽度，范围 `340–1600`；贴边或紧凑模式默认 `420`，其他默认 `1140` |
 | `-TopMost` / `-NoTopMost` | 置顶 / 取消置顶，可单独用于已打开的窗口 |
 | `-CreateShortcut` | 在当前用户的开始菜单创建或更新 `Codex Usage Monitor.lnk`，快捷键 `Ctrl+Alt+U`，启动参数为 `-DockRight` |
 | `-Desktop` / `-ShortcutDir <路径>` | 与 `-CreateShortcut` 配合：额外写入桌面，或仅写入指定目录（适合测试） |
 | `-Browser` | 使用系统默认浏览器普通标签页打开 |
 | `-ServiceOnly` | 仅启动后台 Node 服务，不弹出窗口 |
-| `-Stop` | 调用回环 `/api/shutdown` 安全停止服务 |
+| `-Stop` | 结束窗口跟随并调用回环 `/api/shutdown` 安全停止服务 |
 | `-Restart` | 重启已运行的服务以加载最新代码 |
 | `-Port 48731` | 指定监听端口（默认 `48731`） |
 

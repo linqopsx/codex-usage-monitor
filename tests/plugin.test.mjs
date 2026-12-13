@@ -38,24 +38,28 @@ async function freePort() {
   return port
 }
 
-test('Windows PowerShell 5.1 parses Start.ps1, compiles the window helper and creates a dock shortcut',
+test('Windows PowerShell 5.1 parses launcher and follower, compiles their shared helper and creates a dock shortcut',
   { skip: process.platform !== 'win32' }, t => {
-    const { home } = sandbox(t)
-    const script = path.join(home, 'Start.ps1')
-    fs.copyFileSync(path.join(root, 'Start.ps1'), script)
+    const { home, dest, install } = sandbox(t)
+    install()
+    const script = path.join(dest, 'Start.ps1')
     const folder = path.join(home, 'test shortcuts')
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
       $ErrorActionPreference = 'Stop'
       if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Expected Windows PowerShell 5.1' }
-      $errors = $null
-      $null = [System.Management.Automation.Language.Parser]::ParseFile($env:TEST_SCRIPT, [ref]$null, [ref]$errors)
-      if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+      $helper = Join-Path (Split-Path $env:TEST_SCRIPT) 'scripts/dock-follower.ps1'
+      foreach ($file in $env:TEST_SCRIPT, $helper) {
+        $errors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$errors)
+        if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+      }
       . $env:TEST_SCRIPT -CreateShortcut -ShortcutDir $env:TEST_FOLDER
       Initialize-MonitorWindow
       Initialize-MonitorWindow
       $null = [CodexMonitorWindow]::EnableDpi()
       if ([CodexMonitorWindow]::DockHints(420) -notlike '--window-size=420,* --window-position=*') { throw 'Dock hints failed' }
       if ([CodexMonitorWindow]::Find() -isnot [IntPtr]) { throw 'Window lookup failed' }
+      if ([CodexMonitorWindow]::FindCodex() -isnot [IntPtr]) { throw 'Codex lookup failed' }
       $path = Join-Path $env:TEST_FOLDER 'Codex Usage Monitor.lnk'
       if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Missing shortcut' }
       $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
@@ -63,6 +67,40 @@ test('Windows PowerShell 5.1 parses Start.ps1, compiles the window helper and cr
       if ($link.Arguments -ne ('-NoProfile -WindowStyle Hidden -File "{0}" -DockRight' -f $env:TEST_SCRIPT)) { throw $link.Arguments }
       if ($link.Hotkey -notin 'CTRL+ALT+U', 'ALT+CTRL+U') { throw ('Unexpected hotkey: ' + $link.Hotkey) }
     `], { env: { ...process.env, TEST_SCRIPT: script, TEST_FOLDER: folder }, windowsHide: true, timeout: 15000 })
+  })
+
+test('Codex image matching and physical DWM dock bounds for floating, maximized and absent Codex',
+  { skip: process.platform !== 'win32' }, () => {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
+      $ErrorActionPreference = 'Stop'
+      . .\scripts\dock-follower.ps1
+      Initialize-MonitorWindow
+      $package = 'C:\Program Files\WindowsApps\OpenAI.Codex_1.0\app\'
+      foreach ($image in ($package + 'ChatGPT.exe'), 'CODEX', 'C:\Apps\Codex.exe') {
+        if (![CodexMonitorWindow]::IsCodexImage($image)) { throw "Missed $image" }
+      }
+      foreach ($name in 'msedge', 'chrome', 'firefox', 'Antigravity', 'Code') {
+        if ([CodexMonitorWindow]::IsCodexImage($package + $name + '.exe')) { throw "Matched $name" }
+      }
+      if ([CodexMonitorWindow]::IsCodexImage('ChatGPT.exe')) { throw 'Matched unrelated ChatGPT' }
+      $work = [CodexMonitorWindow+RECT]::new(0, 0, 2560, 1400)
+      $outer = [CodexMonitorWindow+RECT]::new(93, 100, 527, 907)
+      $frame = [CodexMonitorWindow+RECT]::new(100, 100, 520, 900)
+      function Check-Dock($anchor, $dpi, $expected) {
+        $r = [CodexMonitorWindow]::DockRect($work, $anchor, 420, $dpi, $outer, $frame)
+        $actual = $r.Left, $r.Top, $r.Width, $r.Height -join ','
+        if ($actual -ne $expected) { throw "Expected outer x,y,w,h $expected but got $actual" }
+      }
+      # Visual target: (1340,236) with size 420 x 1012, plus invisible left/right/bottom.
+      Check-Dock ([CodexMonitorWindow+RECT]::new(234, 236, 1340, 1248)) 96 '1333,236,434,1019'
+      Check-Dock $work 96 '2133,0,434,1407'
+      Check-Dock ([CodexMonitorWindow+RECT]::new(500, -10, 2050, 1420)) 144 '1923,0,644,1407'
+      Check-Dock $null 144 '1923,0,644,1407'
+      # Secondary display, asymmetric padding, exact fit at right edge.
+      $work = [CodexMonitorWindow+RECT]::new(-1920, 30, 0, 1080)
+      $outer = [CodexMonitorWindow+RECT]::new(95, 98, 529, 911)
+      Check-Dock ([CodexMonitorWindow+RECT]::new(-1500, 20, -525, 810)) 120 '-530,28,539,793'
+    `], { cwd: root, windowsHide: true, timeout: 15000 })
   })
 
 test('Windows open forwards flags and port to the installed launcher', { skip: process.platform !== 'win32' }, t => {
@@ -123,12 +161,14 @@ test('dry-run, runtime-only copy, marketplace merge and repeat installation', t 
   const args = ['--dir', dest, '--marketplace', marketplace, '--register']
   const plan = JSON.parse(install(...args, '--dry-run'))
   assert.equal(plan.dest, dest)
+  assert.ok(plan.files.includes('scripts/dock-follower.ps1'))
   assert.ok(!fs.existsSync(dest))
   assert.equal(fs.readFileSync(marketplace, 'utf8'), original)
   install(...args)
   const allowed = ['.codex-plugin', 'assets', 'hooks', 'skills', 'bin', 'backend', 'server.js', 'index.html',
-    'app.js', 'app.css', 'Start.ps1', 'LICENSE', 'README.md', 'package.json']
+    'app.js', 'app.css', 'Start.ps1', 'scripts', 'LICENSE', 'README.md', 'package.json']
   assert.deepEqual(fs.readdirSync(dest).sort(), allowed.sort())
+  assert.deepEqual(fs.readdirSync(path.join(dest, 'scripts')), ['dock-follower.ps1'])
   for (const file of fs.readdirSync(dest, { recursive: true })) {
     assert.doesNotMatch(file, /(^|[\\/])(node_modules|data|src|\.git)([\\/]|$)|\.log$/i)
   }
