@@ -29,6 +29,11 @@ function Appearance({ settings, updateSettings, paused, setPaused }) {
         <Switch size="sm" aria-label="自动刷新" checked={!paused} onCheckedChange={on => setPaused(!on)} />
       </FormRow>
       {row('刷新间隔', 'refreshInterval', { 3: '3秒', 5: '5秒', 10: '10秒', 30: '30秒', 60: '60秒' })}
+      <FormRow className="setting" label="首次保活自动弹侧栏窗"
+        description="Codex 首次拉起监控服务时，自动在屏幕右侧打开 420px 独立贴边小窗（已打开时不重复弹）">
+        <Switch size="sm" aria-label="首次保活自动弹侧栏窗" checked={settings.autoOpenDocked}
+          onCheckedChange={autoOpenDocked => updateSettings({ autoOpenDocked })} />
+      </FormRow>
     </GroupBox>
     <GroupBox title="品牌强调色">
       <FormRow className="setting" label="当前颜色" description={settings.accentColor}>

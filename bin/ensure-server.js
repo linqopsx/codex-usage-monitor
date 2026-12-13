@@ -53,6 +53,18 @@ async function ensureServer({ port = Number(process.env.USAGE_PORT || 48731),
   return { ok: false, url, port, started: false }
 }
 
+async function warmDashboard() {
+  const result = await ensureServer()
+  if (!result.started || process.env.CODEX_USAGE_MONITOR_NO_AUTO_OPEN === '1') return
+  const { createSettingsStore } = require('../backend/settings-store')
+  if (createSettingsStore().get().autoOpenDocked !== true) return
+  const child = spawn(process.execPath, [path.join(__dirname, 'codex-usage-monitor.js'), 'open', '--dock-right', '--port', String(result.port)], {
+    detached: true, windowsHide: true, stdio: 'ignore'
+  })
+  child.on('error', () => {}) // Opening a window is best-effort; always let the session start.
+  child.unref()
+}
+
 function drainInput() {
   return new Promise(resolve => {
     const timer = setTimeout(done, 300).unref()
@@ -75,7 +87,7 @@ if (require.main === module) {
   }
   // Leave headroom for process startup and stdout before Codex's five-second deadline.
   setTimeout(finish, 3500)
-  Promise.allSettled([drainInput(), ensureServer()]).then(finish)
+  Promise.allSettled([drainInput(), warmDashboard()]).then(finish)
 }
 
 module.exports = { dashboardUrl, isRunning, ensureServer }

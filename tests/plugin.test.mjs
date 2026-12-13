@@ -8,6 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { ensureServer, isRunning } from '../bin/ensure-server.js'
+import { createSettingsStore } from '../backend/settings-store.js'
 
 const root = path.resolve(import.meta.dirname, '..')
 const name = 'codex-usage-monitor'
@@ -36,6 +37,61 @@ async function freePort() {
   await once(server, 'close')
   return port
 }
+
+test('Windows PowerShell 5.1 parses Start.ps1, compiles the window helper and creates a dock shortcut',
+  { skip: process.platform !== 'win32' }, t => {
+    const { home } = sandbox(t)
+    const script = path.join(home, 'Start.ps1')
+    fs.copyFileSync(path.join(root, 'Start.ps1'), script)
+    const folder = path.join(home, 'test shortcuts')
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      if ($PSVersionTable.PSVersion.ToString(2) -ne '5.1') { throw 'Expected Windows PowerShell 5.1' }
+      $errors = $null
+      $null = [System.Management.Automation.Language.Parser]::ParseFile($env:TEST_SCRIPT, [ref]$null, [ref]$errors)
+      if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+      . $env:TEST_SCRIPT -CreateShortcut -ShortcutDir $env:TEST_FOLDER
+      Initialize-MonitorWindow
+      Initialize-MonitorWindow
+      $null = [CodexMonitorWindow]::EnableDpi()
+      if ([CodexMonitorWindow]::DockHints(420) -notlike '--window-size=420,* --window-position=*') { throw 'Dock hints failed' }
+      if ([CodexMonitorWindow]::Find() -isnot [IntPtr]) { throw 'Window lookup failed' }
+      $path = Join-Path $env:TEST_FOLDER 'Codex Usage Monitor.lnk'
+      if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Missing shortcut' }
+      $link = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
+      if ((Split-Path $link.TargetPath -Leaf) -ne 'powershell.exe') { throw $link.TargetPath }
+      if ($link.Arguments -ne ('-NoProfile -WindowStyle Hidden -File "{0}" -DockRight' -f $env:TEST_SCRIPT)) { throw $link.Arguments }
+      if ($link.Hotkey -notin 'CTRL+ALT+U', 'ALT+CTRL+U') { throw ('Unexpected hotkey: ' + $link.Hotkey) }
+    `], { env: { ...process.env, TEST_SCRIPT: script, TEST_FOLDER: folder }, windowsHide: true, timeout: 15000 })
+  })
+
+test('Windows open forwards flags and port to the installed launcher', { skip: process.platform !== 'win32' }, t => {
+  const { install, dest, cli } = sandbox(t)
+  install()
+  fs.writeFileSync(path.join(dest, 'Start.ps1'), `
+    param([int]$Port, [switch]$DockRight, [switch]$Compact, [switch]$TopMost, [switch]$Browser)
+    "$Port $DockRight $Compact $TopMost $Browser" | Set-Content (Join-Path $PSScriptRoot 'options') -Encoding ASCII
+  `)
+  const options = () => fs.readFileSync(path.join(dest, 'options'), 'utf8').trim()
+  cli('open', '--dock-right', '--top-most', '--port', '41234')
+  assert.equal(options(), '41234 True False True False')
+  cli('open', '--compact', '--browser', '--port', '45678')
+  assert.equal(options(), '45678 False True False True')
+})
+
+test('autoOpenDocked defaults off and persists only boolean changes', t => {
+  const { home } = sandbox(t)
+  const file = path.join(home, 'settings.json')
+  const store = createSettingsStore(file)
+  assert.equal(store.get().autoOpenDocked, false)
+  assert.equal(store.save({ autoOpenDocked: 'true' }).autoOpenDocked, false)
+  store.save({ autoOpenDocked: true })
+  store.save({ theme: 'light' })
+  const reloaded = createSettingsStore(file)
+  assert.equal(reloaded.get().autoOpenDocked, true)
+  reloaded.save({ autoOpenDocked: false })
+  assert.equal(createSettingsStore(file).get().autoOpenDocked, false)
+})
 
 test('manifest, skill, logo and SessionStart contract point to runnable files', () => {
   const plugin = json(path.join(root, manifest))
@@ -76,7 +132,9 @@ test('dry-run, runtime-only copy, marketplace merge and repeat installation', t 
   for (const file of fs.readdirSync(dest, { recursive: true })) {
     assert.doesNotMatch(file, /(^|[\\/])(node_modules|data|src|\.git)([\\/]|$)|\.log$/i)
   }
-  assert.match(cli('--help'), /summary/)
+  const help = cli('--help')
+  assert.match(help, /summary/)
+  assert.match(help, /open .*--dock-right.*--top-most/)
   fs.mkdirSync(path.join(dest, 'data'))
   fs.writeFileSync(path.join(dest, 'data/settings.json'), '{"currency":"USD"}')
   install(...args)
@@ -139,6 +197,42 @@ test('SessionStart warms one detached server, serves the bundle and setup fallba
   } finally {
     if (await isRunning(port)) cli('stop', '--port', String(port))
   }
+})
+
+test('SessionStart requests a dock only on an opted-in fresh start without the environment override', async t => {
+  const { install, env, dest } = sandbox(t)
+  install()
+  const port = await freePort()
+  const hook = path.join(dest, 'bin/ensure-server.js')
+  const log = path.join(dest, 'opens')
+  fs.writeFileSync(path.join(dest, 'bin/codex-usage-monitor.js'), `
+    require('node:fs').appendFileSync(require('node:path').join(__dirname, '..', 'opens'), process.argv.slice(2).join(' ') + '\\n')
+  `)
+  const invoke = async (disable = '0') => {
+    const task = run(process.execPath, [hook], { timeout: 4000,
+      env: { ...env, USAGE_PORT: String(port), CODEX_USAGE_MONITOR_NO_AUTO_OPEN: disable } })
+    task.child.stdin.end()
+    assert.equal((await task).stdout.trim(), '{"continue":true}')
+    assert.ok(await isRunning(port))
+  }
+  const stop = async () => {
+    if (!await isRunning(port)) return
+    await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: 'POST' })
+    await t.waitFor(async () => assert.equal(await isRunning(port), false))
+  }
+  t.after(stop)
+  await invoke()
+  await stop()
+  createSettingsStore(path.join(dest, 'data/settings.json')).save({ autoOpenDocked: true })
+  await invoke('1')
+  await invoke()
+  await stop()
+  assert.ok(!fs.existsSync(log))
+  await invoke()
+  await t.waitFor(() => assert.ok(fs.existsSync(log)))
+  await invoke()
+  await stop()
+  assert.equal(fs.readFileSync(log, 'utf8'), `open --dock-right --port ${port}\n`)
 })
 
 test('hook fails open on invalid port and a stalled HTTP listener', async t => {

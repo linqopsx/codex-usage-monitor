@@ -6,7 +6,7 @@ const { cleanOverrides } = require('./pricing')
 
 const defaults = {
   theme: 'dark', accentColor: '#3b96ff', fontScale: 'md', currency: 'CNY', exchangeRate: 7.25,
-  refreshInterval: 5, quotaDisplayMode: 'remaining', pricingOverrides: {}
+  refreshInterval: 5, quotaDisplayMode: 'remaining', autoOpenDocked: false, pricingOverrides: {}
 }
 
 function validate(value, previous = defaults) {
@@ -22,6 +22,7 @@ function validate(value, previous = defaults) {
     exchangeRate: clamp('exchangeRate', .01, 10000),
     refreshInterval: Math.round(clamp('refreshInterval', 1, 3600)),
     quotaDisplayMode: choice('quotaDisplayMode', ['remaining', 'used']),
+    autoOpenDocked: choice('autoOpenDocked', [true, false]),
     pricingOverrides: value.pricingOverrides && typeof value.pricingOverrides === 'object' && !Array.isArray(value.pricingOverrides)
       ? cleanOverrides(value.pricingOverrides) : previous.pricingOverrides
   }

@@ -87,14 +87,21 @@ pnpm run install:plugin
 
 在 Codex Desktop 的插件面板或 CLI 的 `/plugins` 中找到 **Codex Usage Monitor**，安装并启用；若客户端提示，请在 `/hooks` 中审阅并信任该钩子，然后新建会话。`SessionStart` 在启动、恢复、清空或压缩会话时检查 <http://127.0.0.1:48731/> 的服务，按需启动后台进程，失败也会放行会话。它不轮询工具调用；手动停服后，下次触发会再次启动。
 
-### 推荐用法：在 Codex 右侧内置浏览器常驻
+### Windows 推荐：跨会话常驻右侧独立窗
 
-由于 Codex Desktop 目前未向第三方插件开放顶栏按钮或原生侧边栏 UI 注入 API，最顺手的使用方式是直接借助 Codex 自带的**右侧内置浏览器**：
+Codex Desktop 的内置浏览器跟随当前会话，新建聊天时可能重置。`SessionStart` 保活的是后台服务，无法保留每个会话的预览标签。要在切换聊天时持续看见用量，在插件目录运行：
 
-1. 点击 Codex Desktop 窗口右上角的**侧栏 / 内置浏览器图标**打开右侧面板；
-2. 在地址栏输入 `http://127.0.0.1:48731/`（或在对话里对 Codex 说一句 **「打开用量监控面板」**，由内置 Skill 自动保活并唤起预览）；
-3. **保留该标签页不关闭**——之后每次新开会话，`SessionStart` 钩子都会自动拉起并保活后台服务，平时只需点击右上角侧栏图标即可像原生侧栏插件一样随时显隐。
-4. 想快速文字查询时，直接问 Codex「每周配额还够用多久？」或「最近 7 天花了多少钱？」，内置 Skill 会直接调用本地 CLI 在对话中汇总回答。
+```powershell
+.\Start.ps1 -DockRight -TopMost
+# 或通过 CLI 打开同一个窗口
+node bin/codex-usage-monitor.js open --dock-right --top-most
+```
+
+Edge / Chrome 独立窗贴在主屏工作区右侧，避开任务栏，默认宽 420 逻辑像素（150% 缩放时为 630 物理像素）。`-TopMost` 让它在 Codex 前方保持可见。再次运行会还原并聚焦已有监控窗；用 `-DockRight` 可将移走的窗口重新贴边。
+
+**自动打开（默认关闭）**：在插件运行的看板中，进入「控制中心 → 常规与外观」，开启「首次保活自动弹侧栏窗」。仅当 `SessionStart` 刚启动服务时才会异步打开侧栏。服务运行期间，新聊天不会抢焦点，手动关窗后也不会反复弹出。可用环境变量 `CODEX_USAGE_MONITOR_NO_AUTO_OPEN=1` 临时禁用。
+
+只在当前会话查看时，仍可在 Codex 右侧内置浏览器打开 <http://127.0.0.1:48731/>，或对 Codex 说「打开用量监控面板」。也可以直接问「每周配额还够用多久？」或「最近 7 天花了多少钱？」让 Skill 在对话中汇总。
 
 ### 手动安装
 
@@ -126,6 +133,7 @@ node bin/codex-usage-monitor.js ensure
 node bin/codex-usage-monitor.js status --json
 node bin/codex-usage-monitor.js summary --range 7d --source terminal --json
 node bin/codex-usage-monitor.js open --compact
+node bin/codex-usage-monitor.js open --dock-right --top-most
 node bin/codex-usage-monitor.js stop
 node bin/codex-usage-monitor.js --help
 ```
@@ -144,6 +152,13 @@ node bin/codex-usage-monitor.js --help
 # 紧凑侧边栏小窗（420×860，适合贴屏常驻）
 .\Start.ps1 -Compact
 
+# 自定义贴边宽度并置顶；单独取消置顶时保留位置和大小
+.\Start.ps1 -DockRight -Width 460 -TopMost
+.\Start.ps1 -NoTopMost
+
+# 创建开始菜单快捷方式，之后按 Ctrl+Alt+U 打开或聚焦右侧窗
+.\Start.ps1 -CreateShortcut
+
 # 仅启动后台服务（推荐：随后可在 Codex Desktop 右侧内置浏览器打开 http://127.0.0.1:48731/）
 .\Start.ps1 -ServiceOnly
 
@@ -155,6 +170,11 @@ node bin/codex-usage-monitor.js --help
 | 参数 | 说明 |
 | --- | --- |
 | `-Compact` | 以 `420×860` 侧边栏尺寸打开独立应用窗 |
+| `-DockRight` | 使用主屏工作区全高，贴右侧打开或重新定位已有窗口 |
+| `-Width <整数>` | 逻辑像素宽度，范围 `340–1600`；贴边或紧凑模式默认 `420`，其他默认 `1140` |
+| `-TopMost` / `-NoTopMost` | 置顶 / 取消置顶，可单独用于已打开的窗口 |
+| `-CreateShortcut` | 在当前用户的开始菜单创建或更新 `Codex Usage Monitor.lnk`，快捷键 `Ctrl+Alt+U`，启动参数为 `-DockRight` |
+| `-Desktop` / `-ShortcutDir <路径>` | 与 `-CreateShortcut` 配合：额外写入桌面，或仅写入指定目录（适合测试） |
 | `-Browser` | 使用系统默认浏览器普通标签页打开 |
 | `-ServiceOnly` | 仅启动后台 Node 服务，不弹出窗口 |
 | `-Stop` | 调用回环 `/api/shutdown` 安全停止服务 |

@@ -2,7 +2,6 @@
 'use strict'
 const { spawn } = require('node:child_process')
 const { once } = require('node:events')
-const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: sleep } = require('node:timers/promises')
 const { parseArgs } = require('node:util')
@@ -20,7 +19,9 @@ const help = `Codex Usage Monitor · codex-usage-monitor <command>
   summary [--range ${ranges.join('|')}]
           [--source ${sources.join('|')}] [--json]
                                            Usage totals (default: 7d, all sources)
-  open    [--compact] [--browser] [--port 48731]
+  open    [--dock-right] [--top-most] [--compact] [--browser] [--port 48731]
+                                           Windows: focus or open the app, dock right or pin above other windows
+                                           --browser uses the default browser instead
   stop    [--port 48731]                  Shut down the local monitor
   help | --help`
 
@@ -91,35 +92,34 @@ async function launch(exe, args) {
   child.unref()
 }
 
-async function openDashboard(url, { compact, browser }) {
-  if (process.platform !== 'win32') return launch(process.platform === 'darwin' ? 'open' : 'xdg-open', [url])
-  if (!browser) {
-    const roots = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean)
-    for (const app of ['Microsoft/Edge/Application/msedge.exe', 'Google/Chrome/Application/chrome.exe']) {
-      const exe = roots.map(root => path.join(root, app)).find(file => fs.existsSync(file)) ?? path.basename(app)
-      try {
-        return await launch(exe, [`--app=${url}`, `--window-size=${compact ? '420,860' : '1140,780'}`])
-      } catch (error) { if (error.code !== 'ENOENT') throw error }
-    }
-  }
-  return launch('rundll32.exe', ['url.dll,FileProtocolHandler', url])
+async function openWindows(port, options) {
+  const args = ['-NoProfile', '-WindowStyle', 'Hidden', '-File', path.resolve(__dirname, '..', 'Start.ps1'), '-Port', String(port)]
+  if (options['dock-right']) args.push('-DockRight')
+  if (options.compact) args.push('-Compact')
+  if (options['top-most']) args.push('-TopMost')
+  if (options.browser) args.push('-Browser')
+  const child = spawn('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] })
+  const [code] = await once(child, 'exit')
+  if (code !== 0) throw new Error(`Start.ps1 failed on port ${port}`)
 }
 
 async function main() {
   const { positionals, values } = parseArgs({ allowPositionals: true, options: {
     port: { type: 'string' }, range: { type: 'string' }, source: { type: 'string' }, json: { type: 'boolean' },
-    compact: { type: 'boolean' }, browser: { type: 'boolean' }, help: { type: 'boolean', short: 'h' }
+    compact: { type: 'boolean' }, browser: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    'dock-right': { type: 'boolean' }, 'top-most': { type: 'boolean' }
   } })
   const [command] = positionals
   if (!command || command === 'help' || values.help) return console.log(help)
   if (positionals.length > 1) throw new Error(help)
   const port = Number(values.port ?? (process.env.USAGE_PORT || 48731))
   if (command === 'stop') return stop(port)
+  if (command === 'open' && process.platform === 'win32') return openWindows(port, values)
   if (command === 'ensure' || command === 'open') {
     const result = await ensureServer({ port })
     if (command === 'ensure') console.log(JSON.stringify(result))
     if (!result.ok) throw new Error(`Cannot start monitor on port ${port}`)
-    if (command === 'open') await openDashboard(result.url, values)
+    if (command === 'open') await launch(process.platform === 'darwin' ? 'open' : 'xdg-open', [result.url])
     return
   }
   if (command !== 'status' && command !== 'summary') throw new Error(help)
