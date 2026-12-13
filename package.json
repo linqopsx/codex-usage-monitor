@@ -1,6 +1,6 @@
 {
   "name": "codex-usage-monitor",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Local-first real-time usage, speed, context window, and quota pace monitor for OpenAI Codex (Desktop & CLI).",
   "license": "GPL-3.0-only",
   "repository": {

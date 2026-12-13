@@ -135,7 +135,7 @@ test('manifest, skill, logo and SessionStart contract point to runnable files', 
   const plugin = json(path.join(root, manifest))
   const pkg = json(path.join(root, 'package.json'))
   assert.equal(plugin.name, name)
-  assert.equal(plugin.version, '1.1.0')
+  assert.match(plugin.version, /^\d+\.\d+\.\d+$/)
   assert.equal(pkg.version, plugin.version)
   assert.equal(plugin.license, pkg.license)
   assert.equal(plugin.interface.brandColor, '#3B96FF')
