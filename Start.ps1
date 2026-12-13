@@ -102,11 +102,12 @@ function Open-MonitorWindow {
         return
     }
     Stop-DockFollower
-    [CodexMonitorWindow]::Dock($hwnd, $Width, $ScreenEdge, $TopMost, $NoTopMost, $false)
+    $settingsFile = Join-Path $PSScriptRoot 'data\settings.json'
+    [CodexMonitorWindow]::Dock($hwnd, $Width, $ScreenEdge, $TopMost, $NoTopMost, $false, $settingsFile)
     if ($fresh) {
         # Chromium may restore saved bounds just after publishing the title.
         Start-Sleep -Milliseconds 400
-        [CodexMonitorWindow]::Dock($hwnd, $Width, $ScreenEdge, $false, $false, $true)
+        [CodexMonitorWindow]::Dock($hwnd, $Width, $ScreenEdge, $false, $false, $true, $settingsFile)
     }
     if (!$NoFollow) { Start-DockFollower $hwnd }
 }

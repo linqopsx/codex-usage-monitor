@@ -1,10 +1,11 @@
 :root {
   color-scheme: light;
-  --lg-bg: #f5f6f8;
-  --lg-surface: #fff;
-  --lg-fg: #191d25;
-  --lg-fg-muted: #636b79;
-  --lg-border: #17233417;
+  --lg-bg: #f9f9fa;
+  --shell-bg: #ffffff;
+  --lg-surface: #ffffff;
+  --lg-fg: #0d0d0d;
+  --lg-fg-muted: #6b7280;
+  --lg-border: rgb(0 0 0 / 0.08);
   --ok: #16ad80;
   --warn: #ea9c24;
   --danger: #ed5863;
@@ -13,7 +14,7 @@
   --ctx-reasoning: #a27af4;
   --ctx-tools: #f6ac50;
   --ctx-system: #8593ad;
-  --wash: color-mix(in srgb, var(--lg-fg) 4%, transparent);
+  --wash: color-mix(in srgb, var(--lg-fg) 3.5%, transparent);
   --tint: color-mix(in srgb, var(--lg-brand) 9%, transparent);
   --gap: 12px;
   font-size: calc(16px * var(--scale, 1));
@@ -21,6 +22,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --lg-bg: #0b0c0e;
+  --shell-bg: #0b0c0e;
   --lg-surface: #151820;
   --lg-fg: #f1f4fa;
   --lg-fg-muted: #a0aabd;
@@ -50,7 +52,7 @@ small { display: block; font-size: .68rem; line-height: 1.4; }
 .truncate { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .container { width: min(100%, 1152px); margin-inline: auto; padding-inline: var(--gutter, 16px); }
 /* The glass travel effect paints outside the tab bar during navigation. */
-.shell { position: sticky; top: 0; z-index: 10; overflow-x: clip; background: var(--lg-bg); border-bottom: 1px solid var(--lg-border); }
+.shell { position: sticky; top: 0; z-index: 10; overflow-x: clip; background: var(--shell-bg); border-bottom: 1px solid var(--lg-border); }
 .shell .container { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding-block: 4px 6px; }
 .top-line { justify-content: space-between; height: 36px; }
 .shell-actions { flex: none; white-space: nowrap; }
@@ -76,8 +78,8 @@ main > *, .dashboard > *, .panel > *, .panel-heading > *, .setting > * { min-wid
 .panel {
   container-type: inline-size;
   min-width: 0; display: flex; flex-direction: column; gap: var(--gap);
-  padding: 14px 16px; border-radius: 12px; border: 1px solid var(--lg-border); background: var(--lg-surface);
-  box-shadow: 0 2px 5px #00000004;
+  padding: 14px 16px; border-radius: 10px; border: 1px solid var(--lg-border); background: var(--lg-surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.025);
 }
 .panel-heading { min-height: 20px; }
 .choices { min-width: 0; max-width: 100%; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }

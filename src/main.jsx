@@ -26,7 +26,16 @@ function App() {
     root.setProperty('--lg-brand', settings.accentColor || '#3b96ff')
     root.setProperty('--lg-ring', 'var(--lg-brand)')
     root.setProperty('--scale', ({ sm: .92, md: 1, lg: 1.08 })[settings.fontScale] || 1)
-  }, [settings.accentColor, settings.fontScale])
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    const syncChrome = () => {
+      const dark = settings.theme === 'dark' || (settings.theme === 'system' && mq?.matches)
+      const meta = document.querySelector('meta[name="theme-color"]')
+      if (meta) meta.setAttribute('content', dark ? '#0b0c0e' : '#ffffff')
+    }
+    syncChrome()
+    mq?.addEventListener?.('change', syncChrome)
+    return () => mq?.removeEventListener?.('change', syncChrome)
+  }, [settings.accentColor, settings.fontScale, settings.theme])
   function navigate(next) {
     setView(next)
     window.scrollTo(0, 0)

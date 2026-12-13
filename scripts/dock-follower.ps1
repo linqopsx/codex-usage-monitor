@@ -35,9 +35,9 @@ public static class CodexMonitorWindow {
     const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, GW_OWNER = 4;
     const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, WS_EX_TOPMOST = 8;
     const uint MONITOR_DEFAULTTOPRIMARY = 1, MONITOR_DEFAULTTONEAREST = 2;
-    const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_CAPTION_COLOR = 35, DWMWA_TEXT_COLOR = 36;
     const int SW_SHOWNOACTIVATE = 4, SW_MINIMIZE = 6, SW_RESTORE = 9;
-    const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 16;
+    const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 16, SWP_ASYNCWINDOWPOS = 0x4000;
     static readonly IntPtr HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
 
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
@@ -59,6 +59,7 @@ public static class CodexMonitorWindow {
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT rect, int size);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int command);
@@ -189,7 +190,44 @@ public static class CodexMonitorWindow {
             Math.Round(area.Height / scale), Math.Round(area.Right / scale) - width, Math.Round(area.Top / scale));
     }
 
-    static void Snap(IntPtr monitor, IntPtr codex, int width, bool raise, bool launching = false) {
+    public static void ApplyCaptionTheme(IntPtr monitor, bool dark) {
+        if (monitor == IntPtr.Zero) return;
+        int darkFlag = dark ? 1 : 0;
+        // COLORREF is 0x00BBGGRR: dark #0B0C0E -> 0x000E0C0B, light #FFFFFF -> 0x00FFFFFF
+        int caption = dark ? 0x000E0C0B : 0x00FFFFFF;
+        int text = dark ? 0x00FAF4F1 : 0x000D0D0D;
+        try {
+            DwmSetWindowAttribute(monitor, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkFlag, sizeof(int));
+            DwmSetWindowAttribute(monitor, DWMWA_CAPTION_COLOR, ref caption, sizeof(int));
+            DwmSetWindowAttribute(monitor, DWMWA_TEXT_COLOR, ref text, sizeof(int));
+        } catch { }
+    }
+
+    static bool ResolveDarkTheme(string settingsFile) {
+        string mode = "dark";
+        try {
+            if (!String.IsNullOrEmpty(settingsFile) && File.Exists(settingsFile)) {
+                string raw = File.ReadAllText(settingsFile, Encoding.UTF8);
+                int idx = raw.IndexOf("\"theme\"", StringComparison.Ordinal);
+                if (idx >= 0) {
+                    int q1 = raw.IndexOf('"', raw.IndexOf(':', idx) + 1);
+                    int q2 = q1 >= 0 ? raw.IndexOf('"', q1 + 1) : -1;
+                    if (q1 >= 0 && q2 > q1) mode = raw.Substring(q1 + 1, q2 - q1 - 1).Trim().ToLowerInvariant();
+                }
+            }
+        } catch { }
+        if (mode == "light") return false;
+        if (mode == "dark") return true;
+        try {
+            object v = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "AppsUseLightTheme", 0);
+            if (v is int && (int)v == 1) return false;
+        } catch { }
+        return true;
+    }
+
+    static void Snap(IntPtr monitor, IntPtr codex, int width, bool raise, bool launching = false, bool fastDrag = false) {
         RECT outer, bounds;
         RECT? anchor = null;
         if (codex != IntPtr.Zero) {
@@ -200,19 +238,22 @@ public static class CodexMonitorWindow {
         RECT frame = Frame(monitor, outer);
         RECT target = DockRect(WorkArea(codex), anchor, width, Dpi(codex), outer, frame);
         if (target.Width <= 0 || target.Height <= 0) return;
-        bool moved = !target.Equals(outer);
+        bool moved = target.Left != outer.Left || target.Top != outer.Top;
+        bool sized = target.Width != outer.Width || target.Height != outer.Height;
         bool overlaps = anchor.HasValue && target.Left + (frame.Left - outer.Left) < anchor.Value.Right;
         bool foreground = anchor.HasValue && GetForegroundWindow() == codex;
-        bool reorder = launching || (foreground && (raise || (moved && overlaps)));
-        if (!moved && !reorder) return;
+        bool reorder = !fastDrag && (launching || (foreground && (raise || ((moved || sized) && overlaps))));
+        if (!moved && !sized && !reorder) return;
 
         uint flags = SWP_NOACTIVATE;
-        if (!moved) flags |= SWP_NOMOVE | SWP_NOSIZE;
+        if (!moved) flags |= SWP_NOMOVE;
+        if (!sized) flags |= SWP_NOSIZE;
         if (!reorder) flags |= SWP_NOZORDER;
+        if (fastDrag && !sized) flags |= SWP_ASYNCWINDOWPOS;
         IntPtr after = IntPtr.Zero; // HWND_TOP if behind Codex would hide the monitor
         if (reorder && foreground && !overlaps && (GetWindowLong(monitor, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0)
             after = codex;
-        if (!SetWindowPos(monitor, after, target.Left, target.Top, target.Width, target.Height, flags))
+        if (!SetWindowPos(monitor, after, target.Left, target.Top, target.Width, target.Height, flags) && !fastDrag)
             throw new Win32Exception();
     }
 
@@ -221,8 +262,9 @@ public static class CodexMonitorWindow {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) throw new Win32Exception();
     }
 
-    public static void Dock(IntPtr hwnd, int width, bool edgeOnly, bool top, bool unpin, bool retry) {
+    public static void Dock(IntPtr hwnd, int width, bool edgeOnly, bool top, bool unpin, bool retry, string settingsFile = null) {
         if (IsIconic(hwnd) || IsZoomed(hwnd)) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        ApplyCaptionTheme(hwnd, ResolveDarkTheme(settingsFile));
         if (top || unpin) Pin(hwnd, top);
         IntPtr codex = edgeOnly ? IntPtr.Zero : FindCodex();
         Snap(hwnd, IsIconic(codex) ? IntPtr.Zero : codex, width, false, !retry);
@@ -269,18 +311,27 @@ public static class CodexMonitorWindow {
         readonly IntPtr monitor;
         readonly int width;
         readonly bool edgeOnly;
+        readonly string settingsFile;
         readonly WinEventProc callback;
         readonly List<IntPtr> hooks = new List<IntPtr>();
-        readonly Stopwatch elapsed = Stopwatch.StartNew();
         IntPtr codex, locationHook;
         UIntPtr pending;
         bool minimized;
+        bool? lastDark;
 
-        public Follower(IntPtr hwnd, int logicalWidth, bool screenEdge) {
+        public Follower(IntPtr hwnd, int logicalWidth, bool screenEdge, string settingsPath) {
             monitor = hwnd;
             width = logicalWidth;
             edgeOnly = screenEdge;
+            settingsFile = settingsPath;
             callback = OnEvent;
+        }
+
+        void SyncTheme() {
+            bool dark = ResolveDarkTheme(settingsFile);
+            if (lastDark == dark) return;
+            lastDark = dark;
+            ApplyCaptionTheme(monitor, dark);
         }
 
         IntPtr Hook(uint first, uint last, uint pid) {
@@ -294,9 +345,9 @@ public static class CodexMonitorWindow {
             minimized = true;
         }
 
-        void Align(bool raise) {
+        void Align(bool raise, bool fastDrag = false) {
             if (codex != IntPtr.Zero && IsIconic(codex)) return;
-            if (pending != UIntPtr.Zero) {
+            if (!fastDrag && pending != UIntPtr.Zero) {
                 KillTimer(IntPtr.Zero, pending);
                 pending = UIntPtr.Zero;
             }
@@ -304,14 +355,15 @@ public static class CodexMonitorWindow {
                 ShowWindow(monitor, SW_SHOWNOACTIVATE);
                 minimized = false;
                 raise = true;
+                fastDrag = false;
             }
             // A window or display may disappear between an event and the snap.
-            try { Snap(monitor, codex, width, raise); }
+            try { Snap(monitor, codex, width, raise, false, fastDrag); }
             catch (Win32Exception) { } // Retry on the next discovery tick.
-            elapsed.Restart();
         }
 
         void Refresh() {
+            SyncTheme();
             IntPtr previous = codex;
             if (!edgeOnly && !IsWindowVisible(codex)) {
                 if (locationHook != IntPtr.Zero) UnhookWinEvent(locationHook);
@@ -325,7 +377,7 @@ public static class CodexMonitorWindow {
                 }
             }
             if (codex != IntPtr.Zero && IsIconic(codex)) Minimize();
-            else Align(previous != codex);
+            else Align(previous != codex, false);
         }
 
         void OnEvent(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time) {
@@ -339,14 +391,13 @@ public static class CodexMonitorWindow {
                 case EVENT_SYSTEM_MINIMIZESTART: Minimize(); break;
                 case EVENT_SYSTEM_MINIMIZEEND:
                 case EVENT_SYSTEM_FOREGROUND:
-                case EVENT_SYSTEM_MOVESIZEEND: Align(true); break;
+                case EVENT_SYSTEM_MOVESIZEEND: Align(true, false); break;
                 case EVENT_OBJECT_LOCATIONCHANGE:
                     if (minimized || IsIconic(codex)) return;
-                    if (elapsed.ElapsedMilliseconds >= 16) Align(false);
-                    else if (pending == UIntPtr.Zero) {
-                        // Deliver the last move even if no further events arrive.
-                        pending = SetTimer(IntPtr.Zero, UIntPtr.Zero, 16, IntPtr.Zero);
-                    }
+                    // Move immediately without blocking on Chromium layout, then settle synchronously once drag pauses.
+                    Align(false, true);
+                    if (pending != UIntPtr.Zero) KillTimer(IntPtr.Zero, pending);
+                    pending = SetTimer(IntPtr.Zero, UIntPtr.Zero, 40, IntPtr.Zero);
                     break;
             }
         }
@@ -395,10 +446,11 @@ public static class CodexMonitorWindow {
         }
     }
 
-    public static void Follow(IntPtr hwnd, int width, bool top, bool edgeOnly, EventWaitHandle stop, string readyName) {
+    public static void Follow(IntPtr hwnd, int width, bool top, bool edgeOnly, EventWaitHandle stop, string readyName, string settingsFile = null) {
         if (!IsWindow(hwnd)) return;
+        ApplyCaptionTheme(hwnd, ResolveDarkTheme(settingsFile));
         if (top) Pin(hwnd, true);
-        new Follower(hwnd, width, edgeOnly).Run(stop, readyName);
+        new Follower(hwnd, width, edgeOnly, settingsFile).Run(stop, readyName);
     }
 }
 '@
@@ -426,7 +478,8 @@ try {
     $signal = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\CodexUsageMonitor.DockStop')
     try {
         [void]$signal.Reset()
-        [CodexMonitorWindow]::Follow([IntPtr]::new($MonitorHwnd), $LogicalWidth, $Pin, $EdgeOnly, $signal, $ReadyEvent)
+        $settingsFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'data\settings.json'
+        [CodexMonitorWindow]::Follow([IntPtr]::new($MonitorHwnd), $LogicalWidth, $Pin, $EdgeOnly, $signal, $ReadyEvent, $settingsFile)
     } finally { $signal.Dispose() }
 } finally {
     if ($locked) { $owner.ReleaseMutex() }
