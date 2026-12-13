@@ -121,7 +121,7 @@ function Open-MonitorWindow {
         do {
             Start-Sleep -Milliseconds 100
             $hwnd = [CodexMonitorWindow]::Find()
-        } while ($hwnd -eq [IntPtr]::Zero -and $timer.ElapsedMilliseconds -lt 3500)
+        } while ($hwnd -eq [IntPtr]::Zero -and $timer.ElapsedMilliseconds -lt 8000)
         if ($hwnd -eq [IntPtr]::Zero) { Write-Warning 'Monitor window not found after launch.'; return }
     } elseif (!$DockRight -and !$customWidth) {
         $Width = 0 # Preserve size when just refocusing or changing the pin state.
