@@ -31,7 +31,8 @@ function Test-UsageMonitor {
 }
 
 function Get-AppBrowser {
-    foreach ($app in @('Microsoft\Edge\Application\msedge.exe', 'Google\Chrome\Application\chrome.exe')) {
+    # Prefer Chrome first so --app honors theme-color & light titlebar even when Windows is in Dark Mode.
+    foreach ($app in @('Google\Chrome\Application\chrome.exe', 'Microsoft\Edge\Application\msedge.exe')) {
         foreach ($root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA)) {
             if (!$root) { continue }
             $file = Join-Path $root $app
@@ -40,6 +41,32 @@ function Get-AppBrowser {
         $cmd = Get-Command (Split-Path $app -Leaf) -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($cmd) { return $cmd.Source }
     }
+}
+
+function Initialize-AppProfile([string]$settingsFile) {
+    $profileRoot = Join-Path $PSScriptRoot 'data\app-profile'
+    $defaultDir = Join-Path $profileRoot 'Default'
+    [void][IO.Directory]::CreateDirectory($defaultDir)
+    $scheme = 2 # dark
+    if (Test-Path -LiteralPath $settingsFile) {
+        try {
+            $cfg = Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json
+            if ($cfg.theme -eq 'light') { $scheme = 1 }
+            elseif ($cfg.theme -eq 'system') { $scheme = 0 }
+        } catch { }
+    }
+    $prefPath = Join-Path $defaultDir 'Preferences'
+    $prefs = @{}
+    if (Test-Path -LiteralPath $prefPath) {
+        try { $prefs = Get-Content -LiteralPath $prefPath -Raw | ConvertFrom-Json -ErrorAction Stop } catch { $prefs = @{} }
+    }
+    $browserObj = if ($prefs.PSObject.Properties['browser']) { $prefs.browser } else { [PSCustomObject]@{} }
+    $themeObj = [PSCustomObject]@{ color_scheme2 = $scheme; follows_system_colors = ($scheme -eq 0) }
+    $browserObj | Add-Member -NotePropertyName theme -NotePropertyValue $themeObj -Force
+    if ($prefs -is [hashtable]) { $prefs = [PSCustomObject]@{} }
+    $prefs | Add-Member -NotePropertyName browser -NotePropertyValue $browserObj -Force
+    [IO.File]::WriteAllText($prefPath, ($prefs | ConvertTo-Json -Depth 16 -Compress), [Text.UTF8Encoding]::new($false))
+    return $profileRoot
 }
 
 function New-MonitorShortcut {
@@ -83,11 +110,13 @@ function Open-MonitorWindow {
     $height = if ($Compact) { 860 } else { 780 }
     $hwnd = [CodexMonitorWindow]::Find()
     $fresh = $hwnd -eq [IntPtr]::Zero
+    $settingsFile = Join-Path $PSScriptRoot 'data\settings.json'
     if ($fresh) {
         $exe = Get-AppBrowser
         if (!$exe) { Start-Process "$url/"; return }
+        $profileDir = Initialize-AppProfile $settingsFile
         $hints = if ($DockRight) { [CodexMonitorWindow]::DockHints($Width) } else { "--window-size=$Width,$height" }
-        Start-Process -FilePath $exe -ArgumentList "--app=`"$url/`" $hints"
+        Start-Process -FilePath $exe -ArgumentList "--user-data-dir=`"$profileDir`" --no-first-run --no-default-browser-check --app=`"$url/`" $hints"
         $timer = [Diagnostics.Stopwatch]::StartNew()
         do {
             Start-Sleep -Milliseconds 100
@@ -102,7 +131,6 @@ function Open-MonitorWindow {
         return
     }
     Stop-DockFollower
-    $settingsFile = Join-Path $PSScriptRoot 'data\settings.json'
     [CodexMonitorWindow]::Dock($hwnd, $Width, $ScreenEdge, $TopMost, $NoTopMost, $false, $settingsFile)
     if ($fresh) {
         # Chromium may restore saved bounds just after publishing the title.

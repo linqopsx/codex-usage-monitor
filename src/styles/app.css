@@ -1,11 +1,11 @@
 :root {
   color-scheme: light;
-  --lg-bg: #f9f9fa;
+  --lg-bg: #f8f8f9;
   --shell-bg: #ffffff;
   --lg-surface: #ffffff;
   --lg-fg: #0d0d0d;
-  --lg-fg-muted: #6b7280;
-  --lg-border: rgb(0 0 0 / 0.08);
+  --lg-fg-muted: #6e6e73;
+  --lg-border: rgb(0 0 0 / 0.065);
   --ok: #16ad80;
   --warn: #ea9c24;
   --danger: #ed5863;
@@ -14,9 +14,9 @@
   --ctx-reasoning: #a27af4;
   --ctx-tools: #f6ac50;
   --ctx-system: #8593ad;
-  --wash: color-mix(in srgb, var(--lg-fg) 3.5%, transparent);
-  --tint: color-mix(in srgb, var(--lg-brand) 9%, transparent);
-  --gap: 12px;
+  --wash: #f4f4f5;
+  --tint: color-mix(in srgb, var(--lg-brand) 8%, transparent);
+  --gap: 10px;
   font-size: calc(16px * var(--scale, 1));
 }
 :root[data-theme="dark"] {
@@ -27,11 +27,16 @@
   --lg-fg: #f1f4fa;
   --lg-fg-muted: #a0aabd;
   --lg-border: #e1eaff17;
+  --wash: color-mix(in srgb, var(--lg-fg) 4.5%, transparent);
   --ok: #37d5a2;
   --warn: #ffb252;
   --danger: #ff717d;
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--lg-fg) 18%, transparent) transparent; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--lg-fg) 16%, transparent); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--lg-fg) 30%, transparent); }
 body {
   margin: 0; background: var(--lg-bg); color: var(--lg-fg);
   font: .78125rem/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
@@ -78,8 +83,8 @@ main > *, .dashboard > *, .panel > *, .panel-heading > *, .setting > * { min-wid
 .panel {
   container-type: inline-size;
   min-width: 0; display: flex; flex-direction: column; gap: var(--gap);
-  padding: 14px 16px; border-radius: 10px; border: 1px solid var(--lg-border); background: var(--lg-surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.025);
+  padding: 13px 15px; border-radius: 10px; border: 1px solid var(--lg-border); background: var(--lg-surface);
+  box-shadow: none;
 }
 .panel-heading { min-height: 20px; }
 .choices { min-width: 0; max-width: 100%; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }

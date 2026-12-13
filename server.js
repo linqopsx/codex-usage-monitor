@@ -138,12 +138,26 @@ function createServer({ scanner = createScanner(), store = createSettingsStore()
       if (route === '/' && !fs.existsSync(path.join(__dirname, 'app.js'))) {
         return res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8' }).end(setupPage)
       }
+      const settings = store.get()
+      if (route === '/manifest.webmanifest') {
+        const bg = settings.theme === 'dark' ? '#0b0c0e' : '#ffffff'
+        return res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8' }).end(JSON.stringify({
+          name: 'Codex Usage Monitor', short_name: 'Usage Monitor', start_url: '/', display: 'standalone',
+          theme_color: bg, background_color: bg
+        }))
+      }
       if (assets.has(route)) {
         const [file, type] = assets.get(route)
-        const body = await fs.promises.readFile(path.join(__dirname, file))
+        let body = await fs.promises.readFile(path.join(__dirname, file))
+        if (route === '/') {
+          const isDark = settings.theme === 'dark'
+          const color = isDark ? '#0b0c0e' : '#ffffff'
+          body = body.toString('utf8')
+            .replace(/data-theme="(?:dark|light)"/, `data-theme="${isDark ? 'dark' : 'light'}"`)
+            .replace(/(<meta name="theme-color" content=")[^"]*(">)/, `$1${color}$2`)
+        }
         return res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(body)
       }
-      const settings = store.get()
       if (route === '/api/settings') return json(res, settings)
       if (route === '/api/overview' || route === '/data') {
         return json(res, overview(await scanner.scan(settings.pricingOverrides), settings))
