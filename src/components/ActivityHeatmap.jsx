@@ -4,36 +4,37 @@ import { Hint, Panel } from './Common'
 import { fmtCurrency, fmtTokens } from '../utils/format'
 import { useI18n } from '../utils/i18n'
 
-export const ActivityHeatmap = memo(function ActivityHeatmap({ heatmap, settings, onSelectDate }) {
-  const { t, exact } = useI18n()
+export const ActivityHeatmap = memo(function ActivityHeatmap({ heatmap, settings, onSelectDate, selectedDate }) {
+  const { t, exact, lang, isEn } = useI18n()
   const scrollRef = useRef(null)
-  const initialized = useRef(false)
   const { days, activeDays, streak, peak } = heatmap
 
-  // Default narrow viewports to the most recent week on initial mount.
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (el && !initialized.current) {
-      el.scrollLeft = el.scrollWidth
-      initialized.current = true
+    // Follow the latest week on resize unless the reader scrolled back in time.
+    let pinned = true
+    const track = () => { pinned = el.scrollWidth - el.clientWidth - el.scrollLeft <= 1 }
+    const align = () => { if (pinned) el.scrollLeft = el.scrollWidth }
+    align()
+    const observer = new ResizeObserver(align)
+    observer.observe(el)
+    observer.observe(el.firstElementChild)
+    el.addEventListener('scroll', track)
+    return () => {
+      observer.disconnect()
+      el.removeEventListener('scroll', track)
     }
-  }, [days.length])
+  }, [])
 
+  const weekday = new Intl.DateTimeFormat(lang, { weekday: isEn ? 'short' : 'narrow' })
+  const month = new Intl.DateTimeFormat(lang, { month: 'short' })
   const weeks = []
-  let col = []
-  for (let i = 0; i < days.length; i++) {
-    if (i === 0 && days[i].dow > 0) {
-      for (let pad = 0; pad < days[i].dow; pad++) col.push(null)
-    }
-    col.push(days[i])
-    if (col.length === 7) {
-      weeks.push(col)
-      col = []
-    }
-  }
-  if (col.length) {
-    while (col.length < 7) col.push(null)
-    weeks.push(col)
+  let lastLabel = -3
+  for (let i = 0; i < days.length; i += 7) {
+    const monday = new Date(`${days[i].date}T12:00:00`)
+    const showMonth = monday.getDate() <= 7 && weeks.length - lastLabel >= 3
+    if (showMonth) lastLabel = weeks.length
+    weeks.push({ label: showMonth ? month.format(monday) : '', week: days.slice(i, i + 7) })
   }
 
   const meta = [
@@ -45,23 +46,25 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({ heatmap, settings
 
   return <Panel title={t('Activity Heatmap', '编码活跃热力图')} icon={CalendarDays} className="full" action={<small>{meta}</small>}>
     <div className="heatmap-wrap" role="region" aria-label={t(`52-week coding activity heatmap, ${activeDays} active days`, `近 52 周编码活跃热力图，共 ${activeDays} 个活跃日`)}>
+      <div className="heatmap-axis" aria-hidden="true">
+        {[0, 2, 4].map(i => <span key={i} style={{ gridRow: i + 2 }}>{weekday.format(new Date(`${days[i].date}T12:00:00`))}</span>)}
+      </div>
       <div className="heatmap-scroll" ref={scrollRef}><div className="heatmap-grid">
-        {weeks.map((week, wi) => <div className="heatmap-col" key={wi}>
-          {week.map((day, di) => day ? (
-            <Hint key={day.date} className={`hm-cell lv-${day.level}`}
-              text={day.tokens > 0
-                ? t(`${day.date} · ${exact(day.tokens)} tok · ${fmtCurrency(day.costUsd, settings)} · ${day.sessionCount} sessions (${day.calls} turns) · Click to filter`,
-                  `${day.date} · ${exact(day.tokens)} Token · ${fmtCurrency(day.costUsd, settings)} · ${day.sessionCount} 个会话 (${day.calls} 轮) · 点击筛选当日`)
-                : t(`${day.date} · No Codex activity`, `${day.date} · 无活跃记录`)}>
-              <span
-                role={day.tokens > 0 && onSelectDate ? 'button' : undefined}
-                tabIndex={day.tokens > 0 && onSelectDate ? 0 : undefined}
-                aria-label={`${day.date}: ${fmtTokens(day.tokens)}`}
-                onClick={day.tokens > 0 && onSelectDate ? () => onSelectDate(day.date) : undefined}
-                onKeyDown={day.tokens > 0 && onSelectDate ? e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectDate(day.date) } } : undefined}
-              />
-            </Hint>
-          ) : <i key={`pad-${wi}-${di}`} className="hm-cell empty" aria-hidden="true" />)}
+        {weeks.map(({ label, week }) => <div className="heatmap-col" key={week[0].date}>
+          <span className="heatmap-month" aria-hidden="true">{label}</span>
+          {week.map(day => {
+            const { date, tokens, level, sessionCount, calls } = day
+            if (!tokens) {
+              const idle = t(`${date} · No Codex activity`, `${date} · 无活跃记录`)
+              return <span key={date} className="hm-cell lv-0" role="img" title={idle} aria-label={idle} />
+            }
+            const cost = fmtCurrency(day.costUsd, settings)
+            const detail = t(
+              `${date} · ${exact(tokens)} tokens · ${cost} · ${sessionCount} session${sessionCount === 1 ? '' : 's'} · ${calls} turn${calls === 1 ? '' : 's'} · Filter by date`,
+              `${date} · ${exact(tokens)} Token · ${cost} · ${sessionCount} 个会话 · ${calls} 轮 · 筛选当日`)
+            return <Hint key={date} className={`hm-cell lv-${level}`} text={detail} aria-label={detail}
+              aria-pressed={selectedDate === date} onClick={() => onSelectDate(date)} />
+          })}
         </div>)}
       </div></div>
       <div className="heatmap-legend" aria-hidden="true">

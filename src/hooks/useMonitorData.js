@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from '@lec-space/ui/toast'
 import { resolveLang } from '../utils/i18n'
+import { isLowQuota } from '../../backend/consumption.mjs'
 
 async function request(route, options) {
   const response = await fetch('/api/' + route, options)
@@ -37,11 +38,8 @@ export function useMonitorData(view) {
     || accounts.find(a => a.accountTag === session?.accountTag)
     || overview?.account
     || null
-  const threshold = settings.lowQuotaAlertPercent || 0
-  const lowQuotaPool = threshold > 0
-    ? [effectiveAccount?.primary, effectiveAccount?.secondary]
-      .find(p => p && p.status !== 'expired' && p.remainingPercent != null && p.remainingPercent <= threshold) || null
-    : null
+  const lowQuotaPool = [effectiveAccount?.primary, effectiveAccount?.secondary]
+    .find(p => isLowQuota(p, settings.lowQuotaAlertPercent)) || null
   const detailId = view === 'details' ? session?.id : null
   const detailStamp = session ? `${session.updatedAt}|${session.turns.length}|${session.usage.totalTokens}|${session.costUsd}` : ''
   const pricingFingerprint = overview?.pricingFingerprint || ''

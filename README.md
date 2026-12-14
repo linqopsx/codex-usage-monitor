@@ -146,9 +146,10 @@ node bin/codex-usage-monitor.js
 node bin/codex-usage-monitor.js --demo
 node bin/codex-usage-monitor.js start --demo --port 48731
 
-# Single-line status for tmux / Starship / Codex CLI
-node bin/codex-usage-monitor.js statusline
+# Single-line status for tmux / Starship / Waybar / SketchyBar / Codex CLI
+node bin/codex-usage-monitor.js statusline [--demo] [--plain] [--json] [--lang en|zh-CN]
 # -> Codex 5h 68.6% · 7d 57.2% · 147.8 tok/s · ctx 42.1% · $0.55
+# See docs/statusline-integrations.md for copy-paste tmux, Starship, Waybar, SketchyBar, and PowerShell recipes.
 
 # Rich bilingual CLI reports & JSON output
 node bin/codex-usage-monitor.js status [--demo] [--lang en|zh-CN] [--json]
@@ -170,7 +171,8 @@ node bin/codex-usage-monitor.js stop
 ```bash
 pnpm run build
 pnpm test
-# Runs: node --test tests/*.test.mjs
+pnpm run verify:pack
+# Runs unit/integration tests + zero-dependency npm tarball smoke test
 ```
 
 The test suite verifies pricing tiers & overrides, quota pace math, incremental log parsing & Guardian deduplication, loopback HTTP security & endpoints, plugin packaging/marketplace merge, `SessionStart` hook fail-open behavior, and Windows launcher/docking helpers.

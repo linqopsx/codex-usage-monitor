@@ -112,9 +112,14 @@ function resolveModelInfoFromSnapshot(id, snapshot) {
     long: base?.long ? merge(base.long) : null }
 }
 
+function pricingSnapshot(overrides, options) {
+  // "config" and "fingerprint" are also valid model IDs with rate objects.
+  return typeof overrides?.fingerprint === 'string' && overrides.config && overrides.overrides
+    ? overrides : createPricingSnapshot(overrides, options)
+}
+
 function resolveModelInfo(id, overrides = {}, options) {
-  const snapshot = overrides?.fingerprint && overrides?.config ? overrides : createPricingSnapshot(overrides, options)
-  return resolveModelInfoFromSnapshot(id, snapshot)
+  return resolveModelInfoFromSnapshot(id, pricingSnapshot(overrides, options))
 }
 
 function calculateCost(modelId, usage, overrides, options) {
@@ -133,7 +138,7 @@ function calculateCost(modelId, usage, overrides, options) {
 }
 
 function getPricingCatalog(overrides = {}, options) {
-  const snapshot = overrides?.fingerprint && overrides?.config ? overrides : createPricingSnapshot(overrides, options)
+  const snapshot = pricingSnapshot(overrides, options)
   const ids = new Set([...table.keys(), ...Object.keys(snapshot.config), ...Object.keys(snapshot.overrides)])
   return Array.from(ids, id => resolveModelInfoFromSnapshot(id, snapshot))
 }

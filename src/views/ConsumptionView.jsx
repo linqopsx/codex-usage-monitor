@@ -155,7 +155,8 @@ export function ConsumptionView({ overview, effectiveAccount, settings, inspect 
           </Metric>
         </div>
       </Panel>
-      <ActivityHeatmap heatmap={heatmap} settings={settings} onSelectDate={selectDate} />
+      <ActivityHeatmap heatmap={heatmap} settings={settings} onSelectDate={selectDate}
+        selectedDate={range === 'custom' && start === end ? start : null} />
       <Panel title={t('Usage Trend', '消耗趋势')} action={<small>{hourly ? t('Hourly', '按小时') : t('Daily', '按天')} · {label}</small>}>
         {data.trend.length ? <AreaChart ariaLabel={t(`${label} trend`, `${label}消耗趋势`)} height={180} xKey="label" series={[{ key: 'value', label, color: 'var(--lg-brand)' }]}
           data={data.trend.map(item => ({ label: item.label, value: amount(item) }))} showDataTableToggle={false} valueFormatter={format} tickFormatter={format} /> : <Empty title={t('No usage data', '暂无用量')} />}

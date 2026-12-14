@@ -73,11 +73,11 @@ function computeOverviewEtag(result, settings, demo) {
   for (const s of result.sessions) {
     h.update(`${s.id}:${s.name}:${s.updatedAt}:${s.turns.length}:${s.usage.totalTokens}:${s.costUsd}:${s.isActive ? 1 : 0}:${s.avgTps ?? ''};`)
   }
-  for (const a of result.accounts) {
-    h.update(`${a.accountTag}:${a.quotaAt}:${a.primary?.usedPercent ?? ''}:${a.secondary?.usedPercent ?? ''};`)
-  }
-  if (result.account) {
-    h.update(`def:${result.account.accountTag ?? ''}:${result.account.quotaAt ?? ''}`)
+  // Untagged snapshots appear only in account. Ignore ticking countdowns but
+  // invalidate on a changed window or a transition to expired.
+  const poolKey = p => p && [p.usedPercent, p.resetsAt, p.windowMinutes, p.status]
+  for (const a of [result.account, ...result.accounts]) {
+    if (a) h.update(JSON.stringify([a.accountTag, a.plan, a.quotaAt, a.credits, poolKey(a.primary), poolKey(a.secondary)]))
   }
   return 'W/"' + h.digest('base64url').slice(0, 20) + '"'
 }

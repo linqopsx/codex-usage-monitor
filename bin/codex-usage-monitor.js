@@ -10,7 +10,7 @@ const { scan } = require('../backend/session-parser')
 const { createDemoScanner } = require('../backend/demo-fixture')
 const { createSettingsStore, createMemorySettingsStore } = require('../backend/settings-store')
 const { createServer } = require('../server')
-const { summarize, summarizeGuardian } = require('../backend/consumption.mjs')
+const { isLowQuota, summarize, summarizeGuardian } = require('../backend/consumption.mjs')
 const { fmtCountdown, fmtCurrency, fmtPercent, fmtSec, fmtTokens, fmtTps, getRangeBounds, hitRate } = require('../backend/format.mjs')
 
 const ranges = ['today', 'cycle5h', 'cycle7d', '7d', '14d', '30d', 'all']
@@ -24,7 +24,7 @@ const help = `Codex Usage Monitor · codex-usage-monitor [command] [options]
   status      [--port 48731] [--demo] [--json] [--lang en|zh-CN]
                                            Server, quota pace and latest session
   statusline  [--port 48731] [--demo] [--plain] [--json] [--lang en|zh-CN]
-                                           Single-line compact status for tmux / Starship / CLI
+                                           One line of text or compact quota and daily usage JSON
   summary     [--range ${ranges.join('|')}]
               [--source ${sources.join('|')}] [--demo] [--json] [--lang en|zh-CN]
                                            Usage totals (default: 7d, all sources)
@@ -103,11 +103,40 @@ async function fetchWarmOverview(port, expectedMode) {
   }
 }
 
-async function status(port, settings, demo, { preferWarm = false } = {}) {
+function statuslineJson({ account, accounts, sessions, now }, settings, mode) {
+  const active = sessions.find(s => s.isActive)
+  const current = accounts?.find(a => a.accountTag === active?.accountTag) ?? account
+  const window = pool => pool ? {
+    usedPercent: pool.usedPercent, remainingPercent: pool.remainingPercent,
+    resetsInMs: pool.remainingMs == null ? null : Math.max(0, pool.remainingMs), status: pool.status
+  } : null
+  const { from } = getRangeBounds('today', current, null, null, now)
+  const today = { tokens: 0, costUsd: 0, currency: settings.currency }
+  for (const session of sessions) {
+    for (const turn of session.turns) {
+      const at = Date.parse(turn.updatedAt)
+      if (at < from || at > now) continue
+      today.tokens += turn.usage.totalTokens
+      today.costUsd += turn.costUsd
+    }
+  }
+  return {
+    mode, accountTag: current?.accountTag ?? null, plan: current?.plan ?? null,
+    fiveHour: window(current?.primary), weekly: window(current?.secondary), today,
+    activeModel: active?.model ?? null,
+    lowQuota: [current?.primary, current?.secondary].some(p => isLowQuota(p, settings.lowQuotaAlertPercent))
+  }
+}
+
+async function status(port, settings, demo, { statusline, json }) {
   const expectedMode = demo ? 'demo' : 'live'
-  if (preferWarm && Number.isInteger(port) && port >= 1 && port <= 65535) {
+  if (statusline) {
+    const url = dashboardUrl(port)
     const warm = await fetchWarmOverview(port, expectedMode)
-    if (warm) return buildStatusReport(dashboardUrl(port), port, true, warm, warm.settings || settings)
+    const data = warm ?? await runScan(settings, demo)
+    const effective = warm?.settings ?? settings
+    if (json) return statuslineJson(data, effective, expectedMode)
+    return buildStatusReport(url, port, Boolean(warm), data, effective)
   }
   const url = Number.isInteger(port) && port >= 1 && port <= 65535 ? dashboardUrl(port) : null
   const [probe, data] = await Promise.all([
@@ -271,7 +300,7 @@ async function main() {
   const lang = resolveCliLang(values.lang, settings)
   const report = command === 'summary'
     ? await summary(values, settings, demo)
-    : await status(port, settings, demo, { preferWarm: command === 'statusline' })
+    : await status(port, settings, demo, { statusline: command === 'statusline', json: values.json })
   if (values.json) return console.log(JSON.stringify(report))
   if (command === 'statusline') printStatusline(report, settings, lang, plain)
   else if (command === 'status') printStatus(report, settings, lang, plain)

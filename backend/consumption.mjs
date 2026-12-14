@@ -1,5 +1,9 @@
 import { fmtDate, fmtTime } from './format.mjs'
 
+export function isLowQuota(pool, threshold) {
+  return threshold > 0 && pool?.status !== 'expired' && pool?.remainingPercent != null && pool.remainingPercent <= threshold
+}
+
 // Guardian reviews are deduplicated by the scanner and independent of the conversation source.
 export function summarizeGuardian(events, { from, to }) {
   const total = { calls: 0, tokens: 0, costUsd: 0 }
@@ -26,13 +30,6 @@ function add(group, turn) {
   for (const key of Object.keys(group.usage)) group.usage[key] += turn.usage[key]
 }
 
-function addModelSlice(group, slice) {
-  group.calls += slice.calls || 1
-  group.costUsd += slice.costUsd
-  group.savedUsd += slice.savedUsd
-  for (const key of Object.keys(group.usage)) group.usage[key] += slice.usage[key]
-}
-
 function bucket(map, key, props) {
   if (!map.has(key)) map.set(key, { ...totals(), ...props })
   return map.get(key)
@@ -52,7 +49,8 @@ export function summarize(sessions, { from, to }, source, hourly) {
       add(row, t)
       if (Array.isArray(t.modelBreakdown) && t.modelBreakdown.length) {
         for (const slice of t.modelBreakdown) {
-          addModelSlice(bucket(models, slice.model, { model: slice.model }), slice)
+          // One slice per model per turn, even when that model handled several API requests.
+          add(bucket(models, slice.model, { model: slice.model }), slice)
         }
       } else {
         add(bucket(models, t.model, { model: t.model }), t)
@@ -83,11 +81,11 @@ export function summarize(sessions, { from, to }, source, hourly) {
   return { total, models: [...models.values()], projects: [...projects.values()], sessions: rows, trend }
 }
 
-// Build a GitHub-style daily activity grid aligned to full Sunday-Saturday weeks.
+// Local calendar weeks start on Monday. Keep dow in Date.getDay() convention.
 export function buildHeatmap(sessions, now = Date.now(), weeks = 13, source = 'all') {
   const end = new Date(now)
   end.setHours(0, 0, 0, 0)
-  const endDow = end.getDay() // 0 = Sun ... 6 = Sat
+  const endDow = (end.getDay() + 6) % 7
   const totalDays = (weeks - 1) * 7 + endDow + 1
   const start = new Date(end)
   start.setDate(end.getDate() - (totalDays - 1))

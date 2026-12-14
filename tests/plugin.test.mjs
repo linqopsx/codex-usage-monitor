@@ -6,6 +6,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { ensureServer, isRunning } from '../bin/ensure-server.js'
 import { createSettingsStore } from '../backend/settings-store.js'
@@ -36,6 +37,15 @@ async function freePort() {
   server.close()
   await once(server, 'close')
   return port
+}
+
+// TestContext.waitFor is unavailable on Node 22.12.
+async function waitFor(check) {
+  for (let i = 0; i < 60; i++) {
+    if (await check()) return
+    await sleep(50)
+  }
+  assert.fail(`Timed out waiting for ${check}`)
 }
 
 test('Windows PowerShell 5.1 parses launcher and follower, compiles their shared helper and creates a dock shortcut',
@@ -258,7 +268,7 @@ test('SessionStart requests a dock only on an opted-in fresh start without the e
   const stop = async () => {
     if (!await isRunning(port)) return
     await fetch(`http://127.0.0.1:${port}/api/shutdown`, { method: 'POST' })
-    await t.waitFor(async () => assert.equal(await isRunning(port), false))
+    await waitFor(async () => !await isRunning(port))
   }
   t.after(stop)
   await invoke()
@@ -269,7 +279,7 @@ test('SessionStart requests a dock only on an opted-in fresh start without the e
   await stop()
   assert.ok(!fs.existsSync(log))
   await invoke()
-  await t.waitFor(() => assert.ok(fs.existsSync(log)))
+  await waitFor(() => fs.existsSync(log))
   await invoke()
   await stop()
   assert.equal(fs.readFileSync(log, 'utf8'), `open --dock-right --port ${port}\n`)
@@ -292,7 +302,7 @@ test('offline CLI scans fixtures for pace, speed, source and cycle totals, prici
   const { install, cli, dest, codex } = sandbox(t)
   install()
   fs.mkdirSync(path.join(dest, 'data'))
-  fs.writeFileSync(path.join(dest, 'data/settings.json'), JSON.stringify({ currency: 'CNY', exchangeRate: 5,
+  fs.writeFileSync(path.join(dest, 'data/settings.json'), JSON.stringify({ currency: 'CNY', exchangeRate: 5, lowQuotaAlertPercent: 40,
     pricingOverrides: { demo: { input: 2, cachedInput: 1, output: 4 } } }))
   fs.mkdirSync(path.join(codex, 'sessions'))
   const now = Date.now()
@@ -326,6 +336,17 @@ test('offline CLI scans fixtures for pace, speed, source and cycle totals, prici
   const s = status.session
   assert.deepEqual([s.name, s.model, s.effort, s.contextPercent, s.tps, s.ttftMs], ['Current', 'demo', 'high', 10, 20, 55])
   const summary = (...args) => JSON.parse(cli('summary', ...args, '--json'))
+  const line = JSON.parse(cli('statusline', '--port', String(port), '--lang', 'zh-CN', '--json'))
+  assert.equal(line.mode, 'live')
+  assert.equal(line.lowQuota, true)
+  assert.equal(line.activeModel, 'demo')
+  assert.equal(line.fiveHour.remainingPercent, 40)
+  assert.equal(line.weekly.status, 'safe')
+  assert.equal(line.accountTag, null)
+  assert.equal(line.plan, null)
+  assert.ok(!('session' in line))
+  const today = summary('--range', 'today')
+  assert.deepEqual(line.today, { tokens: today.totalTokens, costUsd: today.costUsd, currency: 'CNY' })
   const report = summary('--range', '7d')
   assert.deepEqual([report.sessions, report.turns, report.inputTokens, report.cachedInputTokens, report.outputTokens,
     report.totalTokens, report.cacheHitPercent], [2, 2, 200, 80, 40, 240, 40])

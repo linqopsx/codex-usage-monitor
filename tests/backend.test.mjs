@@ -10,7 +10,7 @@ import { computeQuotaPace } from '../backend/quota-pace.js'
 import { createScanner } from '../backend/session-parser.js'
 import { createSettingsStore, createMemorySettingsStore, defaultSettingsPath } from '../backend/settings-store.js'
 import { createDemoScanner } from '../backend/demo-fixture.js'
-import { buildHeatmap, summarize as summarizeConsumption } from '../backend/consumption.mjs'
+import { buildHeatmap, isLowQuota, summarize as summarizeConsumption } from '../backend/consumption.mjs'
 import { ensureServer } from '../bin/ensure-server.js'
 import { buildShareCardSvg } from '../src/utils/shareCard.js'
 import { createServer } from '../server.js'
@@ -38,6 +38,9 @@ test('catalog, tier boundary, cached input, writes and pricing overrides', () =>
   assert.equal(custom.usd, 2)
   assert.equal(custom.source, 'override')
   assert.equal(calculateCost('unknown-test-model', {}).known, false)
+  const ids = { config: { input: 2 }, fingerprint: { input: 3 } }
+  assert.equal(calculateCost('config', { inputTokens: 1e6 }, ids).usd, 2)
+  assert.equal(getPricingCatalog(ids).find(m => m.id === 'fingerprint').short.input, 3)
 })
 
 test('pace thresholds, expired windows and linear depletion', () => {
@@ -55,6 +58,10 @@ test('pace thresholds, expired windows and linear depletion', () => {
   near(over.earlyByMs, 2000000)
   assert.match(over.paceSummary, /早于重置/)
   assert.equal(computeQuotaPace({ usedPercent: 30 }).status, 'unknown')
+  assert.equal(isLowQuota(pace(80), 20), true)
+  assert.equal(isLowQuota(pace(100), 0), false)
+  assert.equal(isLowQuota(pace(100, 100), 20), false)
+  assert.equal(isLowQuota(null, 20), false)
 })
 
 test('mixed exact and legacy turns, reviews, privacy, cache invalidation and activity', async t => {
@@ -268,6 +275,7 @@ test('byte-offset incremental append parser handles mid-write partial lines and 
   const mid = await scanner.scan()
   assert.equal(mid.incrementalFiles, 1)
   assert.equal(mid.sessions[0].usage.totalTokens, 1100)
+  assert.equal(mid.sessions[0].turns, first.sessions[0].turns, 'partial writes reuse the priced turns')
 
   // Finish writing the remainder of the line
   fs.appendFileSync(file, turn2Line.slice(half))
@@ -301,6 +309,50 @@ test('byte-offset incremental append parser handles mid-write partial lines and 
   fs.writeFileSync(file, replaced)
   const afterReplace = await scanner.scan()
   assert.equal(afterReplace.sessions[0].usage.totalTokens, 5500)
+})
+
+test('long UTF-8 records survive chunk boundaries, CRLF and partial appends', async t => {
+  const home = tempDir(t)
+  fs.mkdirSync(path.join(home, 'sessions'))
+  const file = path.join(home, 'sessions', 'large.jsonl')
+  const meta = JSON.stringify({ type: 'session_meta', payload: { id: 'large' } })
+  const row = JSON.stringify({ type: 'token_usage_record', payload: {
+    note: '中'.repeat(300000), model: '模型', usage: { input_tokens: 33 }
+  } })
+  const bytes = Buffer.from(row)
+  const split = bytes.indexOf('模型') + 1
+  fs.writeFileSync(file, meta + '\r\n')
+  fs.appendFileSync(file, bytes.subarray(0, split))
+  const scanner = createScanner(home)
+  assert.equal((await scanner.scan()).sessions.length, 0)
+  fs.appendFileSync(file, bytes.subarray(split))
+  fs.appendFileSync(file, '\r\n' + row)
+  const result = await scanner.scan()
+  assert.equal(result.incrementalFiles, 1)
+  assert.equal(result.sessions[0].model, '模型')
+  assert.equal(result.sessions[0].usage.totalTokens, 66)
+  fs.appendFileSync(file, '\r\n' + row)
+  assert.equal((await scanner.scan()).sessions[0].usage.totalTokens, 99)
+})
+
+test('overview invalidates an untagged quota change at the same timestamp', async t => {
+  const snapshot = await createDemoScanner().scan()
+  snapshot.account.accountTag = null
+  snapshot.accounts = []
+  const server = createServer({ demo: true, scanner: { scan: async () => snapshot } })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const url = `http://127.0.0.1:${server.address().port}/api/overview`
+  const first = await fetch(url)
+  const headers = { 'If-None-Match': first.headers.get('etag') }
+  await first.json()
+  snapshot.account.primary.remainingMs--
+  assert.equal((await fetch(url, { headers })).status, 304)
+  snapshot.account.primary.resetsAt++
+  const changed = await fetch(url, { headers })
+  assert.equal(changed.status, 200)
+  assert.equal((await changed.json()).account.primary.resetsAt, snapshot.account.primary.resetsAt)
 })
 
 test('demo mode isolates disk settings/pricing and rejects cross-mode server reuse', async t => {
@@ -400,6 +452,23 @@ test('pricing config hot-reload recomputes cached summaries and busts ETag; non-
   assert.equal(b3.sessions.find(s => s.id === 'old-1').usage.totalTokens, 6600)
 })
 
+test('heatmap starts on Monday and includes this Sunday without adding a 53rd column', () => {
+  const sunday = new Date(2026, 0, 4, 12)
+  const monday = new Date(2026, 0, 5, 12)
+  const sessions = ['cli', 'vscode'].map(source => ({ id: source, source,
+    turns: [sunday, monday].map(updatedAt => ({ updatedAt, usage: { totalTokens: 12 }, costUsd: 1 })) }))
+  const full = buildHeatmap(sessions, sunday, 52, 'terminal')
+  assert.equal(full.days.length, 364)
+  assert.equal(full.days[0].dow, 1)
+  assert.equal(full.days.at(-1).date, '2026-01-04')
+  assert.equal(full.days.at(-1).tokens, 12)
+  const next = buildHeatmap(sessions, monday, 52)
+  assert.equal(next.days.length, 358)
+  assert.equal(next.days.at(-1).date, '2026-01-05')
+  assert.equal(next.days.at(-1).tokens, 24)
+  assert.equal(next.streak, 2)
+})
+
 test('multi-model turn attribution, multi-writer settings store, 52-week heatmap, and Share Card SVG 1.1', async t => {
   const dir = tempDir(t)
   // 1. Multi-writer settings preservation
@@ -419,13 +488,16 @@ test('multi-model turn attribution, multi-writer settings store, 52-week heatmap
   fs.writeFileSync(path.join(dir, 'sessions', 'multi.jsonl'), [
     rec(-10000, 'session_meta', { id: 'multi-1', source: 'vscode', cwd: '/ws/demo' }),
     rec(-9000, 'turn_context', { turn_id: 'same-turn', model: 'gpt-5.4' }),
-    rec(-8000, 'token_usage_record', { turn_id: 'same-turn', response_id: 'm1', model: 'gpt-5.4', usage: { input_tokens: 900, output_tokens: 100 } }),
+    rec(-8500, 'token_usage_record', { turn_id: 'same-turn', response_id: 'm0', model: 'gpt-5.4', usage: { input_tokens: 400, output_tokens: 50 } }),
+    rec(-8000, 'token_usage_record', { turn_id: 'same-turn', response_id: 'm1', model: 'gpt-5.4', usage: { input_tokens: 500, output_tokens: 50 } }),
     rec(-7000, 'token_usage_record', { turn_id: 'same-turn', response_id: 'm2', model: 'gpt-5.4-mini', usage: { input_tokens: 1800, output_tokens: 200 } })
   ].join('\n') + '\n')
   const scanned = await createScanner(dir).scan()
   const cons = summarizeConsumption(scanned.sessions, { from: now - 86400000, to: now + 1000 }, 'all', false)
   const byModel = Object.fromEntries(cons.models.map(m => [m.model, m.usage.totalTokens]))
   assert.deepEqual(byModel, { 'gpt-5.4': 1000, 'gpt-5.4-mini': 2000 })
+  assert.equal(cons.models.find(m => m.model === 'gpt-5.4').calls, 1)
+  assert.equal(scanned.sessions[0].models.find(m => m.model === 'gpt-5.4').calls, 2)
 
   // 3. 52-week heatmap & Share Card SVG 1.1 compliance
   const demoData = await createDemoScanner().scan()

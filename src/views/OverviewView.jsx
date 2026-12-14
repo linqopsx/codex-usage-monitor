@@ -7,6 +7,7 @@ import { Clock3, Cpu, Terminal, ListOrdered, CircleDot, ChevronRight } from '@le
 import { Panel, Choices, Hint } from '../components/Common'
 import { fmtTokens, fmtPercent, fmtCurrency, fmtDateTime, fmtTime, fmtSec, fmtTps } from '../utils/format'
 import { useI18n } from '../utils/i18n'
+import { isLowQuota } from '../../backend/consumption.mjs'
 
 function displaySessionName(s, t) {
   if (!s?.unnamed) return s?.name || ''
@@ -25,7 +26,7 @@ function Pool({ label, pool, mode, alertPercent }) {
     expired: [t('Pending', '待更新'), 'neutral']
   }
   const [status, baseTone] = pace[pool?.status] || pace.expired
-  const isLow = alertPercent > 0 && pool?.status !== 'expired' && pool?.remainingPercent != null && pool.remainingPercent <= alertPercent
+  const isLow = isLowQuota(pool, alertPercent)
   const tone = isLow && baseTone === 'success' ? 'warning' : baseTone
   const isRem = mode === 'remaining'
   const value = isRem ? pool?.remainingPercent : pool?.usedPercent

@@ -115,6 +115,8 @@ node bin/codex-usage-monitor.js open --dock-right --top-most
 在插件目录或源码目录运行（也可使用已加入 PATH 的 `codex-usage-monitor` 命令）：
 
 ```bash
+node bin/codex-usage-monitor.js --demo
+node bin/codex-usage-monitor.js statusline [--demo] [--plain] [--json] [--lang zh-CN|en]
 node bin/codex-usage-monitor.js ensure
 node bin/codex-usage-monitor.js status --json
 node bin/codex-usage-monitor.js summary --range 7d --source terminal --json
@@ -123,6 +125,8 @@ node bin/codex-usage-monitor.js open --dock-right --top-most
 node bin/codex-usage-monitor.js stop
 node bin/codex-usage-monitor.js --help
 ```
+
+> 终端状态栏（tmux / Starship / Waybar / SketchyBar / PowerShell）即拷即用配置见 [docs/statusline-integrations.md](docs/statusline-integrations.md)。
 
 ## 独立启动运行
 
@@ -165,7 +169,8 @@ pnpm start
 ```bash
 pnpm run build
 pnpm test
-# 等价于 node --test tests/*.test.mjs
+pnpm run verify:pack
+# 运行单元测试 + 零依赖 npm 打包冒烟测试
 ```
 
 ---

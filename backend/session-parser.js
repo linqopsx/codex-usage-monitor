@@ -29,46 +29,35 @@ async function readRecords(file, visit) {
   }
 }
 
-// True streaming byte-offset reader: processes chunk-by-chunk using only a bounded
-// partial-line carry buffer (no full-file Buffer.concat) and holds back incomplete
-// trailing JSON lines so the next scan resumes right before them.
+// Keep byte offsets even across split UTF-8 sequences. Join a long line once,
+// instead of copying its entire prefix for every 256 KiB chunk.
 async function readAppendedRecords(file, startOffset, visit) {
-  let carry = Buffer.alloc(0)
   let consumed = startOffset
+  const parts = []
+  function parse(bytes) {
+    const raw = bytes.toString('utf8')
+    if (!raw.trim()) return true
+    let record
+    try { record = JSON.parse(raw) } catch { return false }
+    if (record && typeof record === 'object') visit(record)
+    return true
+  }
+
   const stream = fs.createReadStream(file, { start: startOffset, highWaterMark: 256 * 1024 })
   for await (const chunk of stream) {
-    const buf = carry.length ? Buffer.concat([carry, chunk], carry.length + chunk.length) : chunk
     let pos = 0
-    while (pos < buf.length) {
-      const nl = buf.indexOf(0x0a, pos)
-      if (nl === -1) break
-      const sliceEnd = nl > pos && buf[nl - 1] === 0x0d ? nl - 1 : nl
-      const raw = buf.toString('utf8', pos, sliceEnd)
-      if (raw.trim()) {
-        try {
-          const record = JSON.parse(raw)
-          if (record && typeof record === 'object') visit(record)
-        } catch { /* skip corrupt complete line */ }
-      }
-      consumed += nl - pos + 1
-      pos = nl + 1
+    for (let nl; (nl = chunk.indexOf(0x0a, pos)) !== -1; pos = nl + 1) {
+      const tail = chunk.subarray(pos, nl)
+      const line = parts.length ? Buffer.concat([...parts, tail]) : tail
+      parts.length = 0
+      parse(line) // Skip malformed records terminated by a newline.
+      consumed += line.length + 1
     }
-    carry = pos < buf.length ? Buffer.from(buf.subarray(pos)) : Buffer.alloc(0)
+    if (pos < chunk.length) parts.push(chunk.subarray(pos))
   }
-  if (carry.length) {
-    const sliceEnd = carry[carry.length - 1] === 0x0d ? carry.length - 1 : carry.length
-    const raw = carry.toString('utf8', 0, sliceEnd)
-    if (!raw.trim()) {
-      consumed += carry.length
-    } else {
-      try {
-        const record = JSON.parse(raw)
-        if (record && typeof record === 'object') visit(record)
-        consumed += carry.length
-      } catch {
-        // Hold consumed offset at previous newline boundary until append finishes.
-      }
-    }
+  if (parts.length) {
+    const line = Buffer.concat(parts)
+    if (parse(line)) consumed += line.length // Retry an unfinished record on the next scan.
   }
   return consumed
 }
@@ -418,7 +407,9 @@ function createScanner(explicitHome) {
     for (const root of ['sessions', 'archived_sessions']) {
       const cwd = path.join(home, root)
       if (!fs.existsSync(cwd)) continue
-      for (const name of fs.globSync('**/*.jsonl', { cwd })) files.add(path.join(cwd, name))
+      for (const item of fs.readdirSync(cwd, { recursive: true, withFileTypes: true })) {
+        if (item.isFile() && item.name.endsWith('.jsonl')) files.add(path.join(item.parentPath, item.name))
+      }
     }
     for (const file of cache.keys()) if (!files.has(file)) cache.delete(file)
     for (const file of files) {
@@ -427,7 +418,7 @@ function createScanner(explicitHome) {
         // Use bigint stat so 64-bit Windows NTFS File Reference Numbers never lose precision.
         const stat = fs.statSync(file, { bigint: true })
         const size = Number(stat.size)
-        const mtimeMs = Number(stat.mtimeMs)
+        const mtimeMs = Number(stat.mtimeNs) / 1e6
         const ino = stat.ino
         const unchanged = entry && mtimeMs === entry.mtimeMs && size === entry.size && ino === entry.ino
         if (!unchanged) {
@@ -437,12 +428,14 @@ function createScanner(explicitHome) {
           )
           if (canAppend) {
             const nextOffset = await readAppendedRecords(file, entry.offset, entry.parser.visit)
-            entry.offset = nextOffset
-            entry.sig = tailSignature(file, nextOffset)
             entry.mtimeMs = mtimeMs
             entry.size = size
-            entry.parsed = entry.parser.snapshot(mtimeMs)
-            entry.priceKey = null
+            if (nextOffset !== entry.offset) {
+              entry.offset = nextOffset
+              entry.sig = tailSignature(file, nextOffset)
+              entry.parsed = entry.parser.snapshot(mtimeMs)
+              entry.priceKey = null
+            }
             parsedFiles++
             incrementalFiles++
           } else {
@@ -465,6 +458,8 @@ function createScanner(explicitHome) {
           entry.sig = ''
         }
       } catch (error) {
+        // An interrupted append may have already mutated the parser.
+        cache.delete(file)
         if (!error.code) throw error
         skipped++
         continue

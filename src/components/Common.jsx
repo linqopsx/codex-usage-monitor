@@ -21,8 +21,8 @@ export function Choices({ label, items, value, onChange, size = 'sm' }) {
     options={Object.entries(items).map(([value, label]) => ({ value, label }))} /></div>
 }
 
-export function Hint({ text, children, className = '', style }) {
-  return <Tooltip><TooltipTrigger className={'hint ' + className} style={style}>{children}</TooltipTrigger>
+export function Hint({ text, children, className = '', ...props }) {
+  return <Tooltip><TooltipTrigger className={'hint ' + className} {...props}>{children}</TooltipTrigger>
     <TooltipContent className="hint-text">{text}</TooltipContent></Tooltip>
 }
 
