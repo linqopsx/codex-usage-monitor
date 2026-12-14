@@ -158,6 +158,43 @@ th, td { white-space: nowrap; }
 .expanded { padding: 10px; white-space: normal; }
 .disclosure { color: var(--lg-brand); }
 .setting { flex-wrap: wrap; gap: 6px; padding-block: 8px; }
+.radar { overflow-wrap: anywhere; }
+.radar h2, .radar-result, .radar-metrics, .radar-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.radar h2 { white-space: normal; }
+.radar small, .radar-form small, .radar dt { font-size: max(11px, .72rem); color: var(--lg-fg-muted); }
+.radar-status { display: grid; gap: 8px; }
+.radar-result {
+  --accent: var(--lg-brand);
+  justify-content: space-between; padding: 8px 12px; border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-inline-start: 3px solid var(--accent);
+}
+.radar-result[data-tone="success"] { --accent: var(--ok); }
+.radar-result[data-tone="warning"] { --accent: var(--warn); }
+.radar-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
+.radar-metrics { margin: 0; gap: 8px 20px; }
+.radar dd { margin: 2px 0 0; font-weight: 600; font-size: .84rem; }
+.radar ul { margin: 12px 0 0; padding-inline-start: 18px; }
+.radar li + li { margin-top: 4px; }
+.radar li::marker { color: var(--lg-brand); }
+.radar-signal { margin-top: 6px; }
+.radar-signal + .radar-signal { border-top: 1px solid var(--lg-border); padding-top: 6px; }
+.radar-signal small { display: inline; margin-inline-start: 4px; }
+.radar a { color: color-mix(in srgb, var(--lg-brand) 55%, var(--lg-fg)); text-underline-offset: 2px; }
+.radar a:focus-visible { outline: 2px solid var(--lg-ring); outline-offset: 2px; }
+.radar-form { padding: 12px 16px; border-top: 1px solid var(--lg-border); }
+.radar-form input { min-width: 0; flex: 1 1 320px; }
+.radar-form :is(small, [role="alert"]) { flex-basis: 100%; }
+.radar-form [role="alert"] { color: color-mix(in srgb, var(--danger) 55%, var(--lg-fg)); }
+@container (width < 680px) {
+  .radar-body { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .radar-body > div + div { padding-top: 8px; border-top: 1px solid var(--lg-border); }
+}
+@media (max-width: 560px) {
+  .radar-form input { flex-basis: 100%; }
+  .radar .panel-heading { flex-wrap: nowrap; }
+  .radar .panel-heading .inline { flex: none; }
+}
 .swatch { width: 20px; height: 20px; border-radius: 50%; }
 .swatch[aria-pressed="true"] { outline: 2px solid var(--lg-fg); outline-offset: 2px; }
 .path { display: block; white-space: normal; overflow-wrap: anywhere; }

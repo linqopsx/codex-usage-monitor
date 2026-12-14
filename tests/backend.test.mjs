@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -8,6 +9,7 @@ import { execFileSync } from 'node:child_process'
 import { calculateCost, getPricingCatalog, resolveModelInfo } from '../backend/pricing.js'
 import { computeQuotaPace } from '../backend/quota-pace.js'
 import { createScanner } from '../backend/session-parser.js'
+import { createResetRadarClient, buildCrossCheck } from '../backend/reset-radar.js'
 import { createSettingsStore, createMemorySettingsStore, defaultSettingsPath } from '../backend/settings-store.js'
 import { createDemoScanner } from '../backend/demo-fixture.js'
 import { buildHeatmap, isLowQuota, summarize as summarizeConsumption } from '../backend/consumption.mjs'
@@ -23,6 +25,205 @@ function tempDir(t) {
   t.after(() => fs.rmSync(root, { force: true, recursive: true }))
   return root
 }
+
+test('unexpected resets follow adjacent account and pool snapshots across files and incremental appends', async t => {
+  const home = tempDir(t)
+  const dir = path.join(home, 'sessions')
+  fs.mkdirSync(dir)
+  const base = Math.floor(Date.now() / 1000) - 3600
+  const file = id => path.join(dir, id + '.jsonl')
+  const iso = seconds => new Date((base + seconds) * 1000).toISOString()
+  const quota = (seconds, used, reset, pool = 'primary') => JSON.stringify({
+    timestamp: iso(seconds), type: 'event_msg', payload: { type: 'token_count',
+      rate_limits: { [pool]: { used_percent: used, resets_at: reset == null ? null : base + reset } } }
+  }) + '\n'
+  function write(id, account, rows) {
+    fs.writeFileSync(file(id), JSON.stringify({ type: 'session_meta', payload: { id, creator_account_id: account } }) + '\n' + rows.join(''))
+  }
+  write('a', null, [quota(20, 65, 5000), quota(30, 51, 1840), quota(40, 10, 50),
+    quota(50, 0, null), quota(60, 90, null), quota(70, 2, 5000)])
+  write('b', null, [quota(0, 80, 1821), quota(10, 97, 6000, 'secondary')])
+  write('c', 'other', [quota(15, 1, 5000), quota(18, 92, 5000)])
+  const scanner = createScanner(home)
+  const first = await scanner.scan()
+  assert.equal(first.unexpectedResets.length, 1)
+  const { id, ...event } = first.unexpectedResets[0]
+  assert.ok(id)
+  assert.deepEqual(event, { accountTag: 'default', pool: '5h', detectedAt: iso(20),
+    fromUsedPercent: 80, toUsedPercent: 65, dropPercent: 15, scheduledResetsAt: base + 1821 })
+  fs.appendFileSync(file('a'), quota(80, 2, 9000, 'secondary'))
+  const next = await scanner.scan()
+  assert.equal(next.incrementalFiles, 1)
+  assert.deepEqual(next.unexpectedResets.map(e => e.pool), ['7d', '5h'])
+  assert.deepEqual((await scanner.scan()).unexpectedResets, next.unexpectedResets)
+  // A late sample splits the original drop into two small steps.
+  fs.appendFileSync(file('b'), quota(12, 72, 5000))
+  assert.deepEqual((await scanner.scan()).unexpectedResets, next.unexpectedResets.slice(0, 1))
+  fs.appendFileSync(file('c'), quota(90, 0, 5000))
+  const tagged = (await scanner.scan()).unexpectedResets[0]
+  assert.match(tagged.accountTag, /^[a-f0-9]{8}$/)
+  for (let i = 0; i < 12; i++) {
+    const pair = quota(100 + 2 * i, 91, 5000) + quota(101 + 2 * i, 4, 5000)
+    fs.appendFileSync(file('a'), pair + pair)
+  }
+  const final = await scanner.scan()
+  assert.deepEqual(final.unexpectedResets.map(e => e.detectedAt), Array.from({ length: 10 }, (_, i) => iso(123 - 2 * i)))
+  assert.deepEqual((await scanner.scan({}, true)).unexpectedResets, final.unexpectedResets)
+  fs.unlinkSync(file('a'))
+  assert.deepEqual((await scanner.scan()).unexpectedResets, [tagged])
+})
+
+test('reset radar validates consent and feed URLs before fetching', async () => {
+  const store = createMemorySettingsStore()
+  const { resetRadarEnabled, resetRadarUrl } = store.get()
+  assert.equal(resetRadarEnabled, false)
+  assert.equal(resetRadarUrl, 'https://linqopsx.github.io/assets/ai-news/reset-radar.json')
+  assert.equal(store.save({ resetRadarEnabled: 'true' }).resetRadarEnabled, false)
+  let calls = 0
+  const client = createResetRadarClient({ fetchImpl: () => { calls++ } })
+  const localReset = { detectedAt: new Date().toISOString() }
+  assert.deepEqual(await client.get({ enabled: false, refresh: true, unexpectedResets: [localReset] }),
+    { enabled: false, remote: null, fetchedAt: null, error: null, stale: false, verdict: 'silent_local_reset', localReset })
+  for (const url of ['file:///etc', 'http://', 'https://user:pass@example.com', 'https://a/' + 'x'.repeat(503), null, 42]) {
+    assert.equal(store.save({ resetRadarUrl: url, resetRadarEnabled: true }).resetRadarUrl, resetRadarUrl)
+    assert.equal(store.get().resetRadarEnabled, false)
+    assert.equal((await client.get({ enabled: true, url })).error.code, 'invalid_url')
+  }
+  assert.equal(calls, 0)
+})
+
+test('reset radar caches, revalidates, isolates feeds and fails open on timeout, invalid data or HTTP errors', async () => {
+  const remote = { schema_version: 1, status: 'high' }
+  const calls = []
+  let respond = () => Response.json(remote, { headers: { ETag: '"v1"' } })
+  const client = createResetRadarClient({ timeoutMs: 25, fetchImpl: async (_, options) => {
+    calls.push(options)
+    return respond(options)
+  } })
+  const get = (opts = {}) => client.get({ enabled: true, ...opts })
+  const [first, concurrent] = await Promise.all([get(), get()])
+  assert.deepEqual(first.remote, remote)
+  assert.deepEqual(first, concurrent)
+  assert.equal((await get({ unexpectedResets: [{ detectedAt: new Date().toISOString() }] })).verdict, 'silent_local_reset')
+  assert.equal(calls.length, 1)
+  respond = () => new Response(null, { status: 304 })
+  const fresh = await get({ refresh: true })
+  assert.deepEqual(fresh.remote, remote)
+  assert.equal(calls[1].headers['If-None-Match'], '"v1"')
+  assert.equal(fresh.stale, false)
+  for (const [code, handler] of [
+    ['timeout', ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))],
+    ['unavailable', () => { throw new Error('private details') }],
+    ['invalid_feed', () => Response.json({ schema_version: 2 })],
+    ['invalid_feed', () => Response.json({ schema_version: 1, recent_signals: [{}, { summary_en: {} }] })],
+    ['http', () => new Response(null, { status: 503 })]
+  ]) {
+    respond = handler
+    const failed = await get({ refresh: true })
+    assert.equal(failed.error.code, code)
+    assert.equal(failed.stale, true)
+    assert.equal(failed.fetchedAt, fresh.fetchedAt)
+    assert.deepEqual(failed.remote, remote)
+  }
+  const other = await get({ url: 'http://localhost/other' })
+  assert.equal(calls.at(-1).headers['If-None-Match'], undefined)
+  assert.deepEqual(other.error, { code: 'http', status: 503 })
+  assert.equal(other.remote, null)
+  assert.equal(other.stale, false)
+})
+
+test('reset radar discards late responses when the feed changes or consent is revoked', async () => {
+  const requests = []
+  const client = createResetRadarClient({ fetchImpl: (url, { signal }) =>
+    new Promise(resolve => requests.push({ url, signal, resolve })) })
+  const first = client.get({ enabled: true })
+  const options = { enabled: true, url: 'https://example.org/feed' }
+  const second = client.get(options)
+  assert.ok(requests[0].signal.aborted)
+  requests[1].resolve(Response.json({ schema_version: 1, status: 'low' }))
+  assert.equal((await second).remote.status, 'low')
+  requests[0].resolve(Response.json({ schema_version: 1, status: 'high' }))
+  assert.equal((await first).remote, null)
+  assert.equal((await client.get(options)).remote.status, 'low')
+  const refresh = client.get({ ...options, refresh: true })
+  const disabled = await client.get({ enabled: false })
+  assert.equal(disabled.remote, null)
+  assert.ok(requests[2].signal.aborted)
+  await refresh
+  const reenabled = client.get(options)
+  requests[3].resolve(Response.json({ schema_version: 1, status: 'quiet' }))
+  assert.equal((await reenabled).remote.status, 'quiet')
+})
+
+test('reset radar revalidates after five minutes', async t => {
+  let now = Date.now(), calls = 0
+  t.mock.method(Date, 'now', () => now)
+  const client = createResetRadarClient({ fetchImpl: async () => {
+    calls++
+    return Response.json({ schema_version: 1 })
+  } })
+  await client.get({ enabled: true })
+  now += 299999
+  await client.get({ enabled: true })
+  assert.equal(calls, 1)
+  now++
+  await client.get({ enabled: true })
+  assert.equal(calls, 2)
+})
+
+test('reset radar cross-checks confirmations, announcements and local observations within their time windows', () => {
+  const now = Date.now()
+  const at = hours => new Date(now + hours * 3600000).toISOString()
+  const result = (remote, hours = []) => buildCrossCheck(remote, hours.map(h => ({ detectedAt: at(h) })), now).verdict
+  const confirmed = { event_type: 'confirmed_reset', effective_at: at(-2) }
+  const remote = { last_confirmed_reset: confirmed }
+  const upcoming = { active_announcement: { expected_window_end: at(1) } }
+  assert.equal(result({ ...remote, ...upcoming }, [-1]), 'verified_active')
+  assert.equal(result({ status: 'recently_reset' }, [-24]), 'verified_active')
+  assert.equal(result(upcoming, [-1]), 'announced_upcoming')
+  assert.equal(result({ recent_signals: [confirmed] }), 'announced_unconfirmed')
+  assert.equal(result(remote, [-25]), 'announced_unconfirmed')
+  assert.equal(result({ last_confirmed_reset: { ...confirmed, effective_at: at(-25) } }, [-1]), 'silent_local_reset')
+  assert.equal(result(null, [-72]), 'silent_local_reset')
+  assert.equal(result({ status: 'recently_reset', generated_at: at(-26) }, [-73, 1]), 'monitoring')
+  assert.equal(result({ active_announcement: { expected_window_end: at(-1) } }), 'monitoring')
+  assert.equal(result({ status: 'high' }), 'monitoring')
+})
+
+test('reset radar HTTP proxy only reads the configured feed after opt-in, never in demo', async t => {
+  async function listen(server) {
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => server.close())
+    return 'http://127.0.0.1:' + server.address().port
+  }
+  const requests = []
+  const feed = await listen(http.createServer((req, res) => {
+    requests.push([req.method, req.url, req.headers['if-none-match']])
+    if (req.headers['if-none-match']) return res.writeHead(304).end()
+    res.writeHead(200, { ETag: '"test"' }).end(JSON.stringify({ schema_version: 1, status: 'recently_reset' }))
+  })) + '/feed'
+  for (const demo of [false, true]) {
+    requests.length = 0
+    const store = createMemorySettingsStore({ resetRadarUrl: feed })
+    const base = await listen(createServer({ demo, store, scanner: createDemoScanner() }))
+    const get = async route => (await fetch(base + '/api/' + route)).json()
+    const save = patch => fetch(base + '/api/settings', { method: 'POST', body: JSON.stringify(patch) })
+    const overview = await get('overview')
+    const off = await get('reset-radar?refresh=1')
+    assert.deepEqual(overview.unexpectedResets[0], off.localReset)
+    assert.equal(off.verdict, demo ? 'verified_active' : 'silent_local_reset')
+    assert.equal(requests.length, 0)
+    assert.equal((await save({ resetRadarUrl: 'file:///invalid' })).status, 400)
+    assert.equal((await save({ resetRadarEnabled: true })).status, 200)
+    assert.equal((await get('reset-radar')).verdict, 'verified_active')
+    await get('reset-radar')
+    await get('reset-radar?refresh=1')
+    await save({ resetRadarEnabled: false })
+    assert.equal((await get('reset-radar')).enabled, false)
+    assert.deepEqual(requests, demo ? [] : [['GET', '/feed', undefined], ['GET', '/feed', '"test"']])
+  }
+})
 
 test('catalog, tier boundary, cached input, writes and pricing overrides', () => {
   assert.ok(getPricingCatalog().length >= 35)
@@ -353,6 +554,11 @@ test('overview invalidates an untagged quota change at the same timestamp', asyn
   const changed = await fetch(url, { headers })
   assert.equal(changed.status, 200)
   assert.equal((await changed.json()).account.primary.resetsAt, snapshot.account.primary.resetsAt)
+  headers['If-None-Match'] = changed.headers.get('etag')
+  snapshot.unexpectedResets = []
+  const resetChange = await fetch(url, { headers })
+  assert.equal(resetChange.status, 200)
+  assert.deepEqual((await resetChange.json()).unexpectedResets, [])
 })
 
 test('demo mode isolates disk settings/pricing and rejects cross-mode server reuse', async t => {

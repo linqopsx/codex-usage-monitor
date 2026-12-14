@@ -87,6 +87,9 @@ async function verify() {
     }
     const overview = await (await request('api/overview')).json()
     assert.equal(overview.demo, true)
+    const radar = await (await request('api/reset-radar')).json()
+    assert.equal(radar.verdict, 'verified_active')
+    assert.deepEqual(radar.localReset, overview.unexpectedResets[0])
     await (await request('api/settings', { method: 'POST', body: '{"currency":"CNY"}' })).json()
     const warm = JSON.parse(statusline('--json', '--lang', 'zh-CN', '--port', String(port)))
     assert.equal(warm.today.currency, 'CNY')

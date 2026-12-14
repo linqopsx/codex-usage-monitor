@@ -193,7 +193,8 @@ The test suite verifies pricing tiers & overrides, quota pace math, incremental 
 
 ## Security & Privacy
 
-- **100% Local-First**: Reads only local `CODEX_HOME` (`~/.codex`) session logs; sends zero telemetry or external network requests.
+- **Offline by default.** The monitor detects early quota resets from local `CODEX_HOME` (`~/.codex`) logs. Demo mode always uses simulated data.
+- **Optional online checks.** Enable **Settings → General → Tibo Reset Radar** to compare local resets with public announcements. The local server fetches the configured JSON feed with a GET request. Account details, session logs and usage data stay on your device.
 - **Loopback-Only Isolation**: Binds strictly to `127.0.0.1` and validates `Host`, `Origin`, and `Sec-Fetch-Site` on `/api/*` endpoints to block cross-site requests.
 - **Minimal Metadata Exposure**: Account identifiers are hashed and truncated to 8-character anonymous tags. Full conversation bodies and tool payloads are never cached in memory or exposed via API responses.
 

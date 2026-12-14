@@ -4,8 +4,10 @@ const os = require('node:os')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { cleanOverrides } = require('./pricing')
+const { defaultRadarUrl, validRadarUrl } = require('./reset-radar-url')
 
 const defaults = {
+  resetRadarEnabled: false, resetRadarUrl: defaultRadarUrl,
   locale: 'auto', theme: 'dark', accentColor: '#3b96ff', fontScale: 'md', currency: 'CNY', exchangeRate: 7.25,
   refreshInterval: 5, quotaDisplayMode: 'remaining', autoOpenDocked: false, lowQuotaAlertPercent: 0, pricingOverrides: {}
 }
@@ -20,10 +22,13 @@ function legacySettingsPath() {
 }
 
 function validate(value, previous = defaults) {
+  const invalidFeed = value.resetRadarUrl !== undefined && !validRadarUrl(value.resetRadarUrl)
   const choice = (key, options) => options.includes(value[key]) ? value[key] : previous[key]
   const clamp = (key, min, max) => Number.isFinite(value[key]) ?
     Math.max(min, Math.min(max, value[key])) : previous[key]
   return {
+    resetRadarEnabled: invalidFeed ? false : choice('resetRadarEnabled', [true, false]),
+    resetRadarUrl: invalidFeed ? previous.resetRadarUrl : value.resetRadarUrl ?? previous.resetRadarUrl,
     locale: choice('locale', ['auto', 'en', 'zh-CN']),
     theme: choice('theme', ['dark', 'light', 'system']),
     accentColor: typeof value.accentColor === 'string' && /^#[\da-f]{6}$/i.test(value.accentColor)

@@ -17,6 +17,16 @@ export function createI18n(lang) {
     lang,
     isEn,
     t: (en, zh) => (isEn ? en : zh),
+    radarLabel: key => ({
+      verified_active: isEn ? 'Verified Active' : '双源确认到账',
+      announced_upcoming: isEn ? 'Upcoming Reset' : '即将重置',
+      announced_unconfirmed: isEn ? 'Awaiting Snapshot' : '等待本地确认',
+      silent_local_reset: isEn ? 'Silent Local Reset' : '本地静默重置',
+      high: isEn ? 'High' : '高',
+      elevated: isEn ? 'Elevated' : '偏高',
+      low: isEn ? 'Low' : '低',
+      quiet: isEn ? 'Quiet' : '平静'
+    })[key] || (isEn ? 'Monitoring' : '监测中'),
     exact: n => (Number.isFinite(n) ? n.toLocaleString(isEn ? 'en-US' : 'zh-CN') : exact(n)),
     source: key => (isEn ? ({ vscode: 'Desktop', exec: 'CLI', cli: 'CLI', subagent: 'Subagent' })[key] || key : sourceLabel(key)),
     speedStatus: key => (isEn ? ({ incomplete: 'In progress', short: 'Duration < 0.5s', no_output: 'No output' })[key] || 'No speed data' : speedStatusLabel(key)),

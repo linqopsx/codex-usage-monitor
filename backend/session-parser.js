@@ -153,6 +153,7 @@ function titleFromPrompt(content) {
 function createFileParser(initialMtimeMs) {
   const meta = { id: null, source: 'cli', accountTag: null, cwd: null, originator: null, cliVersion: null }
   const turns = new Map(), guardianEvents = [], responseIds = new Set(), active = new Set()
+  const quotaSamples = []
   let current, quota, promptTitle, capacity = null, chars = {}, latest = new Date(initialMtimeMs).toISOString()
   let previous = usage(), model = 'unknown', effort = null, compacted = false
 
@@ -186,7 +187,10 @@ function createFileParser(initialMtimeMs) {
 
   function tokenCount(p, at) {
     const snapshot = quotaSnapshot(p.rate_limits, at)
-    if (snapshot && (!quota || at >= quota.quotaAt)) quota = snapshot
+    if (snapshot) {
+      if (!quota || at >= quota.quotaAt) quota = snapshot
+      quotaSamples.push({ at, accountTag: meta.accountTag || 'default', primary: snapshot.primary, secondary: snapshot.secondary })
+    }
     const info = p.info
     if (!info) return
     capacity = count(info.model_context_window) || capacity
@@ -297,7 +301,7 @@ function createFileParser(initialMtimeMs) {
       meta: { ...meta, project, model: last?.model ?? model, reasoningEffort: effort,
         updatedAt, contextWindow: capacity, lastInputTokens,
         contextBreakdown: breakdown(chars, lastInputTokens, capacity) },
-      promptTitle, unfinished: active.size > 0, records, quota, guardianEvents: [...guardianEvents]
+      promptTitle, unfinished: active.size > 0, records, quota, quotaSamples, guardianEvents: [...guardianEvents]
     }
   }
 
@@ -370,8 +374,64 @@ function aggregateSafety(reviews) {
 
 const COLD_FILE_AGE_MS = 10 * 60 * 1000
 
+// Keep cursors for the selected copy of each session. Only replay cached samples
+// if the timeline changed under us (late records, replacements or deletions).
+function createResetTracker() {
+  let cursors = new Map(), latest = '', events = []
+  const previous = new Map()
+  return function track(byId) {
+    const next = new Map(), added = []
+    let replay = false
+    for (const [id, { parsed }] of byId) {
+      const samples = parsed.quotaSamples
+      if (!samples.length) continue
+      const prior = cursors.get(id)
+      if (prior && prior.samples !== samples) replay = true
+      for (let i = prior?.length ?? 0; i < samples.length; i++) {
+        if (samples[i].at < latest) replay = true
+        added.push(samples[i])
+      }
+      next.set(id, { samples, length: samples.length })
+    }
+    if (replay || [...cursors.keys()].some(id => !next.has(id))) {
+      previous.clear()
+      latest = ''
+      events = []
+      added.length = 0
+      for (const { samples } of next.values()) {
+        for (const sample of samples) added.push(sample)
+      }
+    }
+    cursors = next
+    added.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+    for (const sample of added) {
+      const { accountTag } = sample
+      latest = sample.at
+      for (const key of ['primary', 'secondary']) {
+        const curr = sample[key]
+        if (!curr) continue
+        const pool = key === 'primary' ? '5h' : '7d'
+        const series = accountTag + ':' + pool
+        const prev = previous.get(series)
+        previous.set(series, curr)
+        if (!prev?.resetsAt || prev.resetsAt >= 1e11 || curr.usedPercent >= prev.usedPercent) continue
+        const dropPercent = +(prev.usedPercent - curr.usedPercent).toFixed(10)
+        if (dropPercent < 15 || Date.parse(sample.at) >= prev.resetsAt * 1000 - 30 * 60000) continue
+        const id = series + ':' + sample.at
+        if (events.some(event => event.id === id)) continue
+        events.unshift({ id, accountTag, pool, detectedAt: sample.at, fromUsedPercent: prev.usedPercent,
+          toUsedPercent: curr.usedPercent, dropPercent,
+          scheduledResetsAt: prev.resetsAt })
+        if (events.length > 10) events.pop()
+      }
+    }
+    return [...events]
+  }
+}
+
 function createScanner(explicitHome) {
   const cache = new Map()
+  let trackResets = createResetTracker()
   let index, pending, cachedHome
   function resolveHome() {
     const current = explicitHome || defaultCodexHome()
@@ -379,7 +439,7 @@ function createScanner(explicitHome) {
     cachedHome = current
     return current
   }
-  function clearCache() { cache.clear(); index = null }
+  function clearCache() { cache.clear(); index = null; trackResets = createResetTracker() }
 
   async function readIndex(home) {
     const file = path.join(home, 'session_index.jsonl')
@@ -500,8 +560,9 @@ function createScanner(explicitHome) {
     sessions.sort(newest)
     const list = [...accounts.values()].sort((a, b) => (Date.parse(b.quotaAt) || 0) - (Date.parse(a.quotaAt) || 0))
     const safety = aggregateSafety(reviews)
+    const unexpectedResets = trackResets(byId)
     return { now, codexHome: home, pricingFingerprint: priceKey, scanMs: round(performance.now() - start), skipped, totalFiles: files.size,
-      parsedFiles, incrementalFiles, sessions, safety, account: list[0]?.quotaAt ? list[0] : null,
+      parsedFiles, incrementalFiles, sessions, safety, unexpectedResets, account: list[0]?.quotaAt ? list[0] : null,
       accounts: list.filter(a => a.accountTag && a.quotaAt) }
   }
 

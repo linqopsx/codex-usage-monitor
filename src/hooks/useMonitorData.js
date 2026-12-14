@@ -21,6 +21,8 @@ export function useMonitorData(view) {
   const [detail, setDetail] = useState(null)
   const [detailEpoch, setDetailEpoch] = useState(0)
   const [pending, setPending] = useState([])
+  const [radarState, setRadarState] = useState(null)
+  const radarRequest = useRef(null)
   const writes = useRef(Promise.resolve())
   const active = useRef(null)
   const revision = useRef(0)
@@ -43,6 +45,44 @@ export function useMonitorData(view) {
   const detailId = view === 'details' ? session?.id : null
   const detailStamp = session ? `${session.updatedAt}|${session.turns.length}|${session.usage.totalTokens}|${session.costUsd}` : ''
   const pricingFingerprint = overview?.pricingFingerprint || ''
+  const localReset = overview?.unexpectedResets?.find(event => {
+    const age = overview.now - Date.parse(event.detectedAt)
+    return age >= 0 && age <= 72 * 3600000
+  })
+  // Wait for confirmed settings so a pending URL edit never refreshes the old feed.
+  const radarPending = pending.some(p => 'resetRadarEnabled' in p || 'resetRadarUrl' in p)
+  const radarKey = !overview || radarPending || (!overview.demo && !settings.resetRadarEnabled && !localReset)
+    ? null : JSON.stringify([overview.demo, settings.resetRadarEnabled, settings.resetRadarUrl, localReset])
+  const radar = radarState?.key === radarKey ? radarState : null
+  const radarVisible = !!radarKey && !hidden && !stopped && view === 'overview'
+
+  const loadRadar = useCallback(async (force = false) => {
+    if (!radarVisible) return
+    radarRequest.current?.abort()
+    const controller = radarRequest.current = new AbortController()
+    setRadarState(old => ({ ...(old?.key === radarKey ? old : null), key: radarKey, loading: true }))
+    try {
+      const { data } = await request('reset-radar' + (force ? '?refresh=1' : ''), { signal: controller.signal })
+      if (!controller.signal.aborted) setRadarState({ key: radarKey, ...data, loading: false })
+    } catch {
+      if (!controller.signal.aborted) setRadarState({ key: radarKey, loading: false, error: { code: 'local' } })
+    }
+  }, [radarKey, radarVisible])
+
+  useEffect(() => {
+    if (!radarVisible) {
+      setRadarState(null)
+      return
+    }
+    loadRadar()
+    return () => radarRequest.current?.abort()
+  }, [loadRadar, radarVisible])
+
+  useEffect(() => {
+    if (!radarVisible || !radar || radar.loading || paused || !settings.resetRadarEnabled || overview.demo) return
+    const timer = setTimeout(loadRadar, 300000)
+    return () => clearTimeout(timer)
+  }, [loadRadar, radarVisible, radar, paused, settings.resetRadarEnabled, overview?.demo])
 
   useEffect(() => {
     const changed = () => setHidden(document.hidden)
@@ -143,6 +183,7 @@ export function useMonitorData(view) {
   }
 
   return {
+    radar: radarKey ? { localReset, ...radar } : null, refreshRadar: () => loadRadar(true),
     overview, settings, updateSettings, session, auto, pinned, pin,
     accounts, effectiveAccount, lowQuotaPool,
     selectedAccount, setSelectedAccount, paused, setPaused,

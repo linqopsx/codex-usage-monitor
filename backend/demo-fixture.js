@@ -174,6 +174,9 @@ function createDemoScanner(anchorNow = Date.now()) {
     return {
       now, codexHome: '[Demo Mode · Synthetic Fixtures]', pricingFingerprint: pricingSnapshot.fingerprint, scanMs: 2.4, skipped: 0,
       totalFiles: sessions.length, parsedFiles: 0, incrementalFiles: 0,
+      unexpectedResets: [{ id: 'demo-weekly-reset', accountTag: proAccount.accountTag, pool: '7d',
+        detectedAt: iso(now - 3 * 3600000), fromUsedPercent: 91.6, toUsedPercent: 2.1, dropPercent: 89.5,
+        scheduledResetsAt: Math.floor((now + 1.8 * day) / 1000) }],
       sessions, safety, account: proAccount, accounts: [proAccount, plusAccount]
     }
   }

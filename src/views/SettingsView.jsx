@@ -2,6 +2,7 @@ import { Fragment, useState } from 'react'
 import { Group, Stack, SimpleGrid } from '@lec-space/ui/layout'
 import { GroupBox, FormRow } from '@lec-space/ui/group-box'
 import { Button } from '@lec-space/ui/plain-button'
+import { Input } from '@lec-space/ui/input'
 import { Switch } from '@lec-space/ui/plain-switch'
 import { ColorPicker } from '@lec-space/ui/color-picker'
 import { NumberInput } from '@lec-space/ui/number-input'
@@ -9,11 +10,62 @@ import { Tag } from '@lec-space/ui/tag'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@lec-space/ui/table'
 import { Choices, Panel } from '../components/Common'
 import { useI18n } from '../utils/i18n'
+import { defaultRadarUrl, validRadarUrl } from '../../backend/reset-radar-url'
 
 const swatches = ['#3b96ff', '#6565ed', '#a764ef', '#eb527a', '#ed8826', '#15a96e', '#05a4ac']
 const numberFormat = { maximumFractionDigits: 6, useGrouping: false }
 
-function Appearance({ settings, updateSettings, paused, setPaused }) {
+function RadarSettings({ settings, updateSettings, demo }) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState(null)
+  const [touched, setTouched] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const url = draft ?? settings.resetRadarUrl
+  const invalid = !validRadarUrl(url)
+  const label = t('Enable online checks', '开启联网验证')
+  async function save(patch) {
+    if (saving) return
+    setSaving(true)
+    try {
+      if (await updateSettings(patch) && 'resetRadarUrl' in patch) {
+        setDraft(null)
+        setTouched(false)
+      }
+    } finally { setSaving(false) }
+  }
+  return <div className="full">
+    <GroupBox title={t('Tibo Reset Radar (Opt-in)', 'Tibo 重置雷达（可选联网）')}>
+      <FormRow className="setting" label={label} description={t(
+        'Off by default. When enabled, the local server only sends a GET request for public JSON. No account, session or usage data is sent.',
+        '默认不联网。开启后，本地服务仅通过 GET 读取公开 JSON，不发送账号、会话或用量数据。')}>
+        <Switch size="sm" aria-label={label} checked={settings.resetRadarEnabled}
+          disabled={saving || (!settings.resetRadarEnabled && (invalid || url !== settings.resetRadarUrl))}
+          onCheckedChange={resetRadarEnabled => save({ resetRadarEnabled })} />
+      </FormRow>
+      <form className="radar-form" noValidate onSubmit={event => {
+        event.preventDefault()
+        setTouched(true)
+        if (!invalid && url !== settings.resetRadarUrl) save({ resetRadarUrl: url })
+      }}>
+        <label htmlFor="radar-url">{t('Feed URL', '数据源地址')}</label>
+        <Input id="radar-url" type="url" autoComplete="off" spellCheck={false} value={url} disabled={saving}
+          invalid={touched && invalid} aria-describedby={touched && invalid ? 'radar-error' : undefined}
+          onChange={event => setDraft(event.target.value)} onBlur={() => setTouched(true)} />
+        <Group gap={6}>
+          <Button type="submit" disabled={saving || url === settings.resetRadarUrl}>{t('Save', '保存')}</Button>
+          <Button type="button" disabled={saving || (url === defaultRadarUrl && settings.resetRadarUrl === defaultRadarUrl)}
+            onClick={() => save({ resetRadarUrl: defaultRadarUrl })}>{t('Reset to default', '恢复默认')}</Button>
+        </Group>
+        {touched && invalid && <span id="radar-error" role="alert">{t(
+          'Enter an HTTP or HTTPS URL without credentials, up to 512 characters.',
+          '请填写不含账号密码的 HTTP 或 HTTPS 地址，最多 512 个字符。')}</span>}
+        {demo && <small>{t('Demo always uses simulated signals and stays offline.', '演示模式始终使用模拟信号，不联网。')}</small>}
+      </form>
+    </GroupBox>
+  </div>
+}
+
+function Appearance({ settings, updateSettings, paused, setPaused, overview }) {
   const { t } = useI18n()
   const [color, setColor] = useState(settings.accentColor)
   const numericKeys = new Set(['refreshInterval', 'lowQuotaAlertPercent'])
@@ -52,6 +104,7 @@ function Appearance({ settings, updateSettings, paused, setPaused }) {
             onClick={() => updateSettings({ accentColor: color })}>{t('Apply Color', '应用颜色')}</Button></Stack>
       </FormRow>
     </GroupBox>
+    <RadarSettings {...{ settings, updateSettings, demo: overview.demo }} />
   </div>
 }
 

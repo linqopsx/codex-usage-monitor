@@ -12,6 +12,7 @@ const bundles = ['app.js', 'app.css']
 const files = [manifest, 'assets/logo.svg', 'hooks/hooks.json', 'skills/codex-usage-monitor/SKILL.md',
   'bin/ensure-server.js', 'bin/codex-usage-monitor.js', 'backend/pricing.js', 'backend/session-parser.js',
   'backend/settings-store.js', 'backend/quota-pace.js', 'backend/demo-fixture.js', 'backend/format.mjs', 'backend/consumption.mjs',
+  'backend/reset-radar.js', 'backend/reset-radar-url.js',
   'server.js', 'index.html', ...bundles, 'Start.ps1', 'scripts/dock-follower.ps1', 'LICENSE', 'README.md', 'package.json']
 
 function checkBundles(options) {

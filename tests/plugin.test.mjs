@@ -172,9 +172,11 @@ test('dry-run, runtime-only copy, marketplace merge and repeat installation', t 
   const plan = JSON.parse(install(...args, '--dry-run'))
   assert.equal(plan.dest, dest)
   assert.ok(plan.files.includes('scripts/dock-follower.ps1'))
+  assert.ok(plan.files.includes('backend/reset-radar.js'))
   assert.ok(!fs.existsSync(dest))
   assert.equal(fs.readFileSync(marketplace, 'utf8'), original)
   install(...args)
+  assert.ok(fs.existsSync(path.join(dest, 'backend/reset-radar.js')))
   const allowed = ['.codex-plugin', 'assets', 'hooks', 'skills', 'bin', 'backend', 'server.js', 'index.html',
     'app.js', 'app.css', 'Start.ps1', 'scripts', 'LICENSE', 'README.md', 'package.json']
   assert.deepEqual(fs.readdirSync(dest).sort(), allowed.sort())

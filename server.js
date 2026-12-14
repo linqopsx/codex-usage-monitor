@@ -7,6 +7,8 @@ const { createScanner } = require('./backend/session-parser')
 const { getPricingCatalog, getPricingFingerprint } = require('./backend/pricing')
 const { createSettingsStore, createMemorySettingsStore } = require('./backend/settings-store')
 const { createDemoScanner } = require('./backend/demo-fixture')
+const { createResetRadarClient, createDemoResetRadar } = require('./backend/reset-radar')
+const { validRadarUrl } = require('./backend/reset-radar-url')
 
 const host = '127.0.0.1'
 const assets = new Map([
@@ -67,6 +69,7 @@ function overview(result, settings, { includeRows = false, demo = false } = {}) 
 function computeOverviewEtag(result, settings, demo) {
   const h = createHash('sha1')
   h.update(demo ? 'demo|' : 'live|')
+  h.update(JSON.stringify(result.unexpectedResets ?? []))
   h.update(`${result.totalFiles}|${result.sessions.length}|${result.safety.totalCalls}|${result.safety.totalTokens}|`)
   h.update(`${result.pricingFingerprint || getPricingFingerprint(settings.pricingOverrides, { ignoreConfig: demo })}|`)
   h.update(`${Math.floor(result.now / 15000)}|${JSON.stringify(settings)}|`)
@@ -128,10 +131,12 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
   scanner = demo ? createDemoScanner() : createScanner(),
   store = demo ? createMemorySettingsStore({ currency: 'USD', locale: 'en' }) : createSettingsStore() } = {}) {
   const mode = demo ? 'demo' : 'live'
+  const radar = createResetRadarClient()
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'")
     res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('X-DNS-Prefetch-Control', 'off')
     const { headers, method } = req
     const port = req.socket.localPort
     if (![`${host}:${port}`, `localhost:${port}`].includes(headers.host)) return res.writeHead(403).end()
@@ -158,7 +163,13 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
         if (route === '/api/settings') {
           const patch = await readSettings(req)
           if (!patch) return json(res, { error: 'Expected a settings object up to 64 KiB' }, 400)
-          return json(res, store.save(patch))
+          if ('resetRadarUrl' in patch && !validRadarUrl(patch.resetRadarUrl)) {
+            return json(res, { error: 'Invalid radar feed URL' }, 400)
+          }
+          const before = store.get()
+          const saved = store.save(patch)
+          if (!saved.resetRadarEnabled || saved.resetRadarUrl !== before.resetRadarUrl) radar.clear()
+          return json(res, saved)
         }
         if (route === '/api/rescan') {
           const { sessions, safety, account, accounts, ...stats } = await scanner.scan(store.get().pricingOverrides, true)
@@ -193,6 +204,14 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
         return res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(body)
       }
       if (route === '/api/settings') return json(res, settings)
+      if (route === '/api/reset-radar') {
+        const { now, unexpectedResets } = await scanner.scan(settings.pricingOverrides)
+        if (demo) return json(res, createDemoResetRadar(now, unexpectedResets))
+        // Consent or the feed may have changed while scanning.
+        const { resetRadarEnabled, resetRadarUrl } = store.get()
+        return json(res, await radar.get({ enabled: resetRadarEnabled, url: resetRadarUrl,
+          refresh: url.searchParams.get('refresh') === '1', unexpectedResets }))
+      }
       if (route === '/api/overview') {
         const result = await scanner.scan(settings.pricingOverrides)
         const etag = computeOverviewEtag(result, settings, demo)
@@ -218,6 +237,7 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
       return json(res, { error: 'Internal server error' }, 500)
     }
   })
+  server.on('close', radar.clear)
   return server
 }
 

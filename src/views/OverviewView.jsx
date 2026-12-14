@@ -5,6 +5,7 @@ import { BarChart } from '@lec-space/ui/charts/bar'
 import { Sparkline } from '@lec-space/ui/charts/sparkline'
 import { Clock3, Cpu, Terminal, ListOrdered, CircleDot, ChevronRight } from '@lec-space/icons/ui'
 import { Panel, Choices, Hint } from '../components/Common'
+import { ResetRadarCard } from '../components/ResetRadarCard'
 import { fmtTokens, fmtPercent, fmtCurrency, fmtDateTime, fmtTime, fmtSec, fmtTps } from '../utils/format'
 import { useI18n } from '../utils/i18n'
 import { isLowQuota } from '../../backend/consumption.mjs'
@@ -184,12 +185,13 @@ function RecentSessionsCard({ sessions, settings, inspect, current }) {
   </Panel>
 }
 
-export function OverviewView({ overview, settings, updateSettings, session, inspect, accounts, effectiveAccount, selectedAccount, setSelectedAccount }) {
+export function OverviewView({ overview, settings, updateSettings, session, inspect, accounts, effectiveAccount, selectedAccount, setSelectedAccount, radar, refreshRadar }) {
   const { t } = useI18n()
   return <div className="dashboard">
     {session && <LiveMetricsCard s={session} settings={settings} />}
     {session && <ContextWindowCard s={session} />}
     <QuotaPoolsCard {...{ account: effectiveAccount, accounts, selectedAccount, setSelectedAccount, settings, updateSettings }} />
+    {radar && <ResetRadarCard {...{ radar, refreshRadar }} />}
     {session ? <>
       <SessionBreakdownCard s={session} />
       <RecentSessionsCard sessions={overview.sessions} current={session.id} {...{ settings, inspect }} />
