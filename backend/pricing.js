@@ -63,35 +63,47 @@ function cleanOverrides(value) {
     .filter(([, entry]) => Object.keys(entry).length))
 }
 
-let cachedConfig = { file: null, mtimeMs: -1, size: -1, data: {} }
+let cachedConfig = { file: null, mtimeMs: -1, size: -1, version: 'none', data: {} }
 
-function getConfig() {
+function readConfigState(ignoreConfig = false) {
+  if (ignoreConfig) return { version: 'isolated', data: {} }
   const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
   const file = path.join(home, 'usage-monitor', 'config.json')
   const stat = fs.statSync(file, { throwIfNoEntry: false })
   if (!stat) {
-    cachedConfig = { file, mtimeMs: -1, size: -1, data: {} }
-    return cachedConfig.data
+    cachedConfig = { file, mtimeMs: -1, size: -1, version: 'none', data: {} }
+    return cachedConfig
   }
   if (cachedConfig.file === file && cachedConfig.mtimeMs === stat.mtimeMs && cachedConfig.size === stat.size) {
-    return cachedConfig.data
+    return cachedConfig
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
     const data = cleanOverrides(parsed?.pricingOverrides ?? parsed?.pricing ?? parsed)
-    cachedConfig = { file, mtimeMs: stat.mtimeMs, size: stat.size, data }
-    return data
+    cachedConfig = { file, mtimeMs: stat.mtimeMs, size: stat.size, version: `${file}:${stat.mtimeMs}:${stat.size}`, data }
+    return cachedConfig
   } catch {
-    return cachedConfig.file === file ? cachedConfig.data : {}
+    return cachedConfig.file === file ? cachedConfig : { version: 'error', data: {} }
   }
 }
 
-function resolveModelInfo(id, overrides = {}) {
-  const config = getConfig()
+function createPricingSnapshot(overrides = {}, { ignoreConfig = false } = {}) {
+  const state = readConfigState(ignoreConfig)
+  const cleaned = cleanOverrides(overrides)
+  const fingerprint = `${state.version}|${JSON.stringify(cleaned)}`
+  return { config: state.data, overrides: cleaned, fingerprint }
+}
+
+function getPricingFingerprint(overrides = {}, options) {
+  return createPricingSnapshot(overrides, options).fingerprint
+}
+
+function resolveModelInfoFromSnapshot(id, snapshot) {
   const base = table.get(id)
-  const custom = cleanRates(overrides?.[id])
-  const patch = { ...config[id], ...custom }
-  const source = Object.keys(custom).length ? 'override' : Object.hasOwn(config, id) ? 'config' :
+  const custom = snapshot.overrides[id] || {}
+  const cfg = snapshot.config[id] || {}
+  const patch = { ...cfg, ...custom }
+  const source = Object.keys(custom).length ? 'override' : Object.hasOwn(snapshot.config, id) ? 'config' :
     !base ? 'unknown' : base.estimated ? 'estimated' : 'builtin'
   const merge = original => ({ ...original, ...patch,
     cacheWriteInput: patch.cacheWriteInput ?? patch.input ?? original.cacheWriteInput })
@@ -100,8 +112,13 @@ function resolveModelInfo(id, overrides = {}) {
     long: base?.long ? merge(base.long) : null }
 }
 
-function calculateCost(modelId, usage, overrides) {
-  const model = resolveModelInfo(modelId, overrides)
+function resolveModelInfo(id, overrides = {}, options) {
+  const snapshot = overrides?.fingerprint && overrides?.config ? overrides : createPricingSnapshot(overrides, options)
+  return resolveModelInfoFromSnapshot(id, snapshot)
+}
+
+function calculateCost(modelId, usage, overrides, options) {
+  const model = resolveModelInfo(modelId, overrides, options)
   const input = usage.inputTokens ?? usage.input_tokens ?? 0
   const cached = usage.cachedInputTokens ?? usage.cached_input_tokens ?? 0
   const writes = usage.cacheWriteInputTokens ?? usage.cache_write_input_tokens ?? 0
@@ -115,10 +132,13 @@ function calculateCost(modelId, usage, overrides) {
   return { usd, savedUsd, tier, source: model.source, known: model.known, rates: r }
 }
 
-function getPricingCatalog(overrides = {}) {
-  const config = getConfig()
-  const ids = new Set([...table.keys(), ...Object.keys(config), ...Object.keys(cleanOverrides(overrides))])
-  return Array.from(ids, id => resolveModelInfo(id, overrides))
+function getPricingCatalog(overrides = {}, options) {
+  const snapshot = overrides?.fingerprint && overrides?.config ? overrides : createPricingSnapshot(overrides, options)
+  const ids = new Set([...table.keys(), ...Object.keys(snapshot.config), ...Object.keys(snapshot.overrides)])
+  return Array.from(ids, id => resolveModelInfoFromSnapshot(id, snapshot))
 }
 
-module.exports = { resolveModelInfo, calculateCost, getPricingCatalog, cleanOverrides }
+module.exports = {
+  resolveModelInfo, calculateCost, getPricingCatalog, cleanOverrides,
+  createPricingSnapshot, getPricingFingerprint
+}

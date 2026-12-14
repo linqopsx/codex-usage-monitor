@@ -106,11 +106,20 @@ function Start-DockFollower([IntPtr]$hwnd) {
     } finally { $ready.Dispose() }
 }
 
+function Resolve-SettingsPath {
+    $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+    $primary = Join-Path $codexHome 'usage-monitor\settings.json'
+    if (Test-Path -LiteralPath $primary -PathType Leaf) { return $primary }
+    $legacy = Join-Path $PSScriptRoot 'data\settings.json'
+    if (Test-Path -LiteralPath $legacy -PathType Leaf) { return $legacy }
+    return $primary
+}
+
 function Open-MonitorWindow {
     $height = if ($Compact) { 860 } else { 780 }
     $hwnd = [CodexMonitorWindow]::Find()
     $fresh = $hwnd -eq [IntPtr]::Zero
-    $settingsFile = Join-Path $PSScriptRoot 'data\settings.json'
+    $settingsFile = Resolve-SettingsPath
     if ($fresh) {
         $exe = Get-AppBrowser
         if (!$exe) { Start-Process "$url/"; return }

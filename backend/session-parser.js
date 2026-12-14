@@ -4,7 +4,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { createHash } = require('node:crypto')
 const { createInterface } = require('node:readline')
-const { calculateCost } = require('./pricing')
+const { calculateCost, createPricingSnapshot } = require('./pricing')
 const { computeQuotaPace } = require('./quota-pace')
 
 const defaultCodexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
@@ -29,52 +29,63 @@ async function readRecords(file, visit) {
   }
 }
 
-// Byte-offset incremental reader: reads only newly appended bytes and holds back
-// any incomplete trailing JSON line so the next scan resumes right before it.
+// True streaming byte-offset reader: processes chunk-by-chunk using only a bounded
+// partial-line carry buffer (no full-file Buffer.concat) and holds back incomplete
+// trailing JSON lines so the next scan resumes right before them.
 async function readAppendedRecords(file, startOffset, visit) {
-  const chunks = []
-  let readBytes = 0
-  await new Promise((resolve, reject) => {
-    const stream = fs.createReadStream(file, { start: startOffset, highWaterMark: 256 * 1024 })
-    stream.on('data', chunk => { chunks.push(chunk); readBytes += chunk.length })
-    stream.on('error', reject)
-    stream.on('end', resolve)
-  })
-  if (!readBytes) return startOffset
-  const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, readBytes)
-  let pos = 0
-  let consumed = 0
-  while (pos < buf.length) {
-    const nl = buf.indexOf(0x0a, pos)
-    const end = nl === -1 ? buf.length : nl
-    const sliceEnd = end > pos && buf[end - 1] === 0x0d ? end - 1 : end
-    const raw = buf.toString('utf8', pos, sliceEnd)
-    if (nl === -1) {
-      // Last chunk has no trailing newline: consume only if valid JSON (or empty whitespace),
-      // otherwise hold the offset so mid-append writes parse cleanly on the next scan.
-      if (!raw.trim()) {
-        consumed = buf.length
-      } else {
+  let carry = Buffer.alloc(0)
+  let consumed = startOffset
+  const stream = fs.createReadStream(file, { start: startOffset, highWaterMark: 256 * 1024 })
+  for await (const chunk of stream) {
+    const buf = carry.length ? Buffer.concat([carry, chunk], carry.length + chunk.length) : chunk
+    let pos = 0
+    while (pos < buf.length) {
+      const nl = buf.indexOf(0x0a, pos)
+      if (nl === -1) break
+      const sliceEnd = nl > pos && buf[nl - 1] === 0x0d ? nl - 1 : nl
+      const raw = buf.toString('utf8', pos, sliceEnd)
+      if (raw.trim()) {
         try {
           const record = JSON.parse(raw)
           if (record && typeof record === 'object') visit(record)
-          consumed = buf.length
-        } catch {
-          // Leave consumed at previous newline boundary.
-        }
+        } catch { /* skip corrupt complete line */ }
       }
-      break
+      consumed += nl - pos + 1
+      pos = nl + 1
     }
-    if (raw.trim()) {
+    carry = pos < buf.length ? Buffer.from(buf.subarray(pos)) : Buffer.alloc(0)
+  }
+  if (carry.length) {
+    const sliceEnd = carry[carry.length - 1] === 0x0d ? carry.length - 1 : carry.length
+    const raw = carry.toString('utf8', 0, sliceEnd)
+    if (!raw.trim()) {
+      consumed += carry.length
+    } else {
       try {
         const record = JSON.parse(raw)
         if (record && typeof record === 'object') visit(record)
-      } catch { /* skip corrupt line */ }
+        consumed += carry.length
+      } catch {
+        // Hold consumed offset at previous newline boundary until append finishes.
+      }
     }
-    pos = nl + 1
-    consumed = pos
   }
-  return startOffset + consumed
+  return consumed
+}
+
+// Sample up to 64 bytes right before `offset` to verify append-only continuity
+// (detects truncate-then-grow or in-place rewrite before reusing cached parser state).
+function tailSignature(file, offset) {
+  if (offset <= 0) return ''
+  const len = Math.min(64, offset)
+  const buf = Buffer.allocUnsafe(len)
+  const fd = fs.openSync(file, 'r')
+  try {
+    const n = fs.readSync(fd, buf, 0, len, offset - len)
+    return buf.subarray(0, n).toString('base64')
+  } finally {
+    fs.closeSync(fd)
+  }
 }
 
 function usage(raw = {}) {
@@ -238,11 +249,12 @@ function createFileParser(initialMtimeMs) {
       if (responseId) responseIds.add(responseId)
       const target = turn(p.turn_id, at)
       current ??= target
-      target.model = text(p.model) || target.model
+      const stepModel = text(p.model) || target.model
+      target.model = stepModel
       target.updatedAt = at
       const threadUsage = p.thread_token_usage ?? p.thread_usage
       const turnUsage = p.turn_token_usage ?? p.turn_usage
-      const step = { timestamp: at, turnId: target.turnId, responseId, model: target.model, usage: usage(p.usage),
+      const step = { timestamp: at, turnId: target.turnId, responseId, model: stepModel, usage: usage(p.usage),
         turnUsage: turnUsage ? usage(turnUsage) : null, threadUsage: threadUsage ? usage(threadUsage) : null }
       target.exact.push(step)
       if (step.threadUsage) previous = step.threadUsage
@@ -303,15 +315,16 @@ function createFileParser(initialMtimeMs) {
   return { visit, snapshot }
 }
 
-function summarize(parsed, overrides) {
+function summarize(parsed, pricingSnapshot) {
   const models = new Map(), turns = [], steps = [], requests = []
   const total = usage()
   let totalCostUsd = 0, totalSavedUsd = 0, toolCallCount = 0
   for (const { details, requests: items, exact } of parsed.records) {
     const u = usage()
+    const turnModels = new Map()
     let costUsd = 0, savedUsd = 0
     for (const item of items) {
-      const { usd, savedUsd: saved, tier } = calculateCost(item.model, item.usage, overrides)
+      const { usd, savedUsd: saved, tier } = calculateCost(item.model, item.usage, pricingSnapshot)
       const entry = { ...item, costUsd: usd, savedUsd: saved, tier }
       if (exact) steps.push(entry)
       requests.push(entry)
@@ -321,6 +334,12 @@ function summarize(parsed, overrides) {
       addUsage(m.usage, item.usage)
       m.costUsd += usd
       m.savedUsd += saved
+      if (!turnModels.has(item.model)) turnModels.set(item.model, { model: item.model, calls: 0, usage: usage(), costUsd: 0, savedUsd: 0 })
+      const tm = turnModels.get(item.model)
+      tm.calls++
+      addUsage(tm.usage, item.usage)
+      tm.costUsd += usd
+      tm.savedUsd += saved
       addUsage(u, item.usage)
       costUsd += usd
       savedUsd += saved
@@ -332,12 +351,14 @@ function summarize(parsed, overrides) {
     const { durationMs } = details
     const speedStatus = durationMs == null ? 'incomplete' : !u.outputTokens ? 'no_output' : durationMs < 500 ? 'short' : 'ok'
     const tps = speedStatus === 'ok' ? u.outputTokens * 1000 / durationMs : null
-    turns.push({ ...details, usage: u, costUsd, savedUsd, tps, speedStatus, toolCallCount: details.toolCalls.length })
+    const modelBreakdown = turnModels.size > 1 ? [...turnModels.values()] : undefined
+    turns.push({ ...details, usage: u, costUsd, savedUsd, tps, speedStatus, toolCallCount: details.toolCalls.length,
+      ...(modelBreakdown ? { modelBreakdown } : {}) })
   }
   const speeds = turns.filter(t => t.tps != null), latencies = turns.filter(t => t.ttftMs != null)
   const average = (items, key) => items.length ? items.reduce((n, t) => n + t[key], 0) / items.length : null
   const guardianEvents = parsed.guardianEvents.map(event => ({ ...event,
-    costUsd: calculateCost(event.model, event.usage, overrides).usd }))
+    costUsd: calculateCost(event.model, event.usage, pricingSnapshot).usd }))
   const session = { ...parsed.meta, usage: withHitRate(total), turns, steps, models: [...models.values()],
     totalCostUsd, totalSavedUsd, costUsd: totalCostUsd, savedUsd: totalSavedUsd, toolCallCount,
     avgTtftMs: average(latencies, 'ttftMs'), avgTps: average(speeds, 'tps'), validSpeedTurns: speeds.length }
@@ -357,6 +378,8 @@ function aggregateSafety(reviews) {
   events.sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
   return { totalCalls: events.length, ...totals, estCostUsd, events }
 }
+
+const COLD_FILE_AGE_MS = 10 * 60 * 1000
 
 function createScanner(explicitHome) {
   const cache = new Map()
@@ -386,9 +409,11 @@ function createScanner(explicitHome) {
   async function scanFiles(overrides) {
     const start = performance.now()
     const home = resolveHome()
-    const priceKey = JSON.stringify(overrides)
+    const pricingSnapshot = createPricingSnapshot(overrides)
+    const priceKey = pricingSnapshot.fingerprint
     const names = await readIndex(home).catch(() => new Map())
     const files = new Set(), byId = new Map()
+    const nowWall = Date.now()
     let skipped = 0, parsedFiles = 0, incrementalFiles = 0
     for (const root of ['sessions', 'archived_sessions']) {
       const cwd = path.join(home, root)
@@ -399,23 +424,45 @@ function createScanner(explicitHome) {
     for (const file of files) {
       let entry = cache.get(file)
       try {
-        const { mtimeMs, size, ino } = fs.statSync(file)
-        if (!entry || size < entry.size || ino !== entry.ino) {
-          const parser = createFileParser(mtimeMs)
-          const offset = await readAppendedRecords(file, 0, parser.visit)
-          entry = { mtimeMs, size, ino, offset, parser, parsed: parser.snapshot(mtimeMs), priceKey: null, summary: null }
-          cache.set(file, entry)
-          parsedFiles++
-        } else if (mtimeMs !== entry.mtimeMs || size > entry.size) {
-          if (size > entry.offset) {
-            entry.offset = await readAppendedRecords(file, entry.offset, entry.parser.visit)
+        // Use bigint stat so 64-bit Windows NTFS File Reference Numbers never lose precision.
+        const stat = fs.statSync(file, { bigint: true })
+        const size = Number(stat.size)
+        const mtimeMs = Number(stat.mtimeMs)
+        const ino = stat.ino
+        const unchanged = entry && mtimeMs === entry.mtimeMs && size === entry.size && ino === entry.ino
+        if (!unchanged) {
+          const canAppend = Boolean(
+            entry && entry.parser && ino === entry.ino && size > entry.size &&
+            tailSignature(file, entry.offset) === entry.sig
+          )
+          if (canAppend) {
+            const nextOffset = await readAppendedRecords(file, entry.offset, entry.parser.visit)
+            entry.offset = nextOffset
+            entry.sig = tailSignature(file, nextOffset)
+            entry.mtimeMs = mtimeMs
+            entry.size = size
+            entry.parsed = entry.parser.snapshot(mtimeMs)
+            entry.priceKey = null
+            parsedFiles++
+            incrementalFiles++
+          } else {
+            const parser = createFileParser(mtimeMs)
+            const offset = await readAppendedRecords(file, 0, parser.visit)
+            const cold = nowWall - mtimeMs > COLD_FILE_AGE_MS
+            entry = {
+              mtimeMs, size, ino, offset,
+              sig: cold ? '' : tailSignature(file, offset),
+              parser: cold ? null : parser,
+              parsed: parser.snapshot(mtimeMs),
+              priceKey: null, summary: null
+            }
+            cache.set(file, entry)
+            parsedFiles++
           }
-          entry.mtimeMs = mtimeMs
-          entry.size = size
-          entry.parsed = entry.parser.snapshot(mtimeMs)
-          entry.priceKey = null
-          parsedFiles++
-          incrementalFiles++
+        } else if (entry.parser && nowWall - mtimeMs > COLD_FILE_AGE_MS) {
+          // Release parser memory once a session goes cold.
+          entry.parser = null
+          entry.sig = ''
         }
       } catch (error) {
         if (!error.code) throw error
@@ -425,7 +472,7 @@ function createScanner(explicitHome) {
       const { id } = entry.parsed.meta
       if (!id) { skipped++; continue }
       if (entry.priceKey !== priceKey) {
-        entry.summary = summarize(entry.parsed, overrides)
+        entry.summary = summarize(entry.parsed, pricingSnapshot)
         entry.priceKey = priceKey
       }
       if (!byId.has(id) || byId.get(id).mtimeMs < entry.mtimeMs) byId.set(id, entry)
@@ -458,13 +505,14 @@ function createScanner(explicitHome) {
     sessions.sort(newest)
     const list = [...accounts.values()].sort((a, b) => (Date.parse(b.quotaAt) || 0) - (Date.parse(a.quotaAt) || 0))
     const safety = aggregateSafety(reviews)
-    return { now, codexHome: home, scanMs: round(performance.now() - start), skipped, totalFiles: files.size,
-      parsedFiles, incrementalFiles, sessions, safety, account: list[0]?.quotaAt ? list[0] : null, accounts: list.filter(a => a.accountTag) }
+    return { now, codexHome: home, pricingFingerprint: priceKey, scanMs: round(performance.now() - start), skipped, totalFiles: files.size,
+      parsedFiles, incrementalFiles, sessions, safety, account: list[0]?.quotaAt ? list[0] : null,
+      accounts: list.filter(a => a.accountTag && a.quotaAt) }
   }
 
   // Share concurrent refreshes; serialize rescans and price changes behind a running scan.
   function scan(overrides = {}, force = false) {
-    const key = JSON.stringify(overrides)
+    const key = createPricingSnapshot(overrides).fingerprint
     if (pending) {
       if (!force && pending.key === key) return pending.promise
       return pending.promise.then(() => scan(overrides, force))

@@ -18,6 +18,7 @@ export function useMonitorData(view) {
   const [pinned, pin] = useState('')
   const [selectedAccount, setSelectedAccount] = useState('')
   const [detail, setDetail] = useState(null)
+  const [detailEpoch, setDetailEpoch] = useState(0)
   const [pending, setPending] = useState([])
   const writes = useRef(Promise.resolve())
   const active = useRef(null)
@@ -27,12 +28,23 @@ export function useMonitorData(view) {
 
   const settings = Object.assign({}, overview?.settings, ...pending)
   localeRef.current = settings.locale || 'auto'
-  const isEn = resolveLang(settings.locale) !== 'zh-CN'
-  const tr = (en, zh) => (isEn ? en : zh)
+  const trNow = (en, zh) => (resolveLang(localeRef.current) !== 'zh-CN' ? en : zh)
   const sessions = overview?.sessions ?? []
   const auto = sessions.find(s => s.isActive) || sessions.find(s => s.source === 'vscode') || sessions[0]
   const session = sessions.find(s => s.id === pinned) || auto
+  const accounts = overview?.accounts || []
+  const effectiveAccount = accounts.find(a => a.accountTag === selectedAccount)
+    || accounts.find(a => a.accountTag === session?.accountTag)
+    || overview?.account
+    || null
+  const threshold = settings.lowQuotaAlertPercent || 0
+  const lowQuotaPool = threshold > 0
+    ? [effectiveAccount?.primary, effectiveAccount?.secondary]
+      .find(p => p && p.status !== 'expired' && p.remainingPercent != null && p.remainingPercent <= threshold) || null
+    : null
   const detailId = view === 'details' ? session?.id : null
+  const detailStamp = session ? `${session.updatedAt}|${session.turns.length}|${session.usage.totalTokens}|${session.costUsd}` : ''
+  const pricingFingerprint = overview?.pricingFingerprint || ''
 
   useEffect(() => {
     const changed = () => setHidden(document.hidden)
@@ -56,11 +68,11 @@ export function useMonitorData(view) {
       setOverview(res.data)
       setError('')
       pin(id => id && res.data.sessions.some(s => s.id === id) ? id : '')
+      if (force) setDetailEpoch(n => n + 1)
       return true
     } catch (err) {
       if (!controller.signal.aborted) {
-        const en = resolveLang(localeRef.current) !== 'zh-CN'
-        setError(en ? `Unable to refresh local data: ${err.message}` : `无法刷新本地数据：${err.message}`)
+        setError(trNow(`Unable to refresh local data: ${err.message}`, `无法刷新本地数据：${err.message}`))
       }
     } finally {
       if (active.current === controller) active.current = null
@@ -83,10 +95,17 @@ export function useMonitorData(view) {
       .then(res => { if (!controller.signal.aborted && res.data) setDetail({ id: detailId, data: res.data }) })
       .catch(err => { if (!controller.signal.aborted) setDetail({ id: detailId, error: err.message }) })
     return () => controller.abort()
-  }, [detailId, overview, hidden, stopped])
+  }, [detailId, detailStamp, pricingFingerprint, hidden, stopped, detailEpoch])
 
   // Serialize writes and layer unsaved patches above the latest confirmed snapshot.
   function updateSettings(patch) {
+    if (patch.locale && typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      if (url.searchParams.has('lang')) {
+        url.searchParams.delete('lang')
+        window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+      }
+    }
     setPending(p => [...p, patch])
     writes.current = writes.current.then(async () => {
       try {
@@ -94,13 +113,14 @@ export function useMonitorData(view) {
         const saved = res.data
         revision.current++
         etagRef.current = null
-        setOverview(old => ({ ...old, settings: saved }))
+        localeRef.current = saved.locale || 'auto'
+        setOverview(old => (old ? { ...old, settings: saved } : old))
         const nextEn = resolveLang(saved.locale) !== 'zh-CN'
         toast.success(nextEn ? 'Settings saved' : '设置已保存')
         if (patch.pricingOverrides) await refresh(true)
         return true
       } catch (err) {
-        toast.error(tr(`Failed to save: ${err.message}`, `保存失败：${err.message}`))
+        toast.error(trNow(`Failed to save: ${err.message}`, `保存失败：${err.message}`))
         return false
       } finally {
         setPending(p => p.filter(item => item !== patch))
@@ -113,19 +133,20 @@ export function useMonitorData(view) {
     try {
       etagRef.current = null
       await request('rescan', { method: 'POST' })
-      if (await refresh(true)) toast.success(tr('Full rescan complete', '全量扫描完成'))
-    } catch (err) { toast.error(tr(`Rescan failed: ${err.message}`, `重扫失败：${err.message}`)) }
+      if (await refresh(true)) toast.success(trNow('Full rescan complete', '全量扫描完成'))
+    } catch (err) { toast.error(trNow(`Rescan failed: ${err.message}`, `重扫失败：${err.message}`)) }
   }
 
   async function shutdown() {
     try {
       await request('shutdown', { method: 'POST' })
       setStopped(true)
-    } catch (err) { toast.error(tr(`Shutdown failed: ${err.message}`, `停止失败：${err.message}`)) }
+    } catch (err) { toast.error(trNow(`Shutdown failed: ${err.message}`, `停止失败：${err.message}`)) }
   }
 
   return {
     overview, settings, updateSettings, session, auto, pinned, pin,
+    accounts, effectiveAccount, lowQuotaPool,
     selectedAccount, setSelectedAccount, paused, setPaused,
     refresh: () => refresh(true), rescan, error, stopped, shutdown,
     detail: detail?.id === detailId ? detail : null

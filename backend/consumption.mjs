@@ -20,10 +20,17 @@ function totals() {
 
 function add(group, turn) {
   group.calls++
-  group.toolCalls += turn.toolCallCount
+  group.toolCalls += turn.toolCallCount || 0
   group.costUsd += turn.costUsd
   group.savedUsd += turn.savedUsd
   for (const key of Object.keys(group.usage)) group.usage[key] += turn.usage[key]
+}
+
+function addModelSlice(group, slice) {
+  group.calls += slice.calls || 1
+  group.costUsd += slice.costUsd
+  group.savedUsd += slice.savedUsd
+  for (const key of Object.keys(group.usage)) group.usage[key] += slice.usage[key]
 }
 
 function bucket(map, key, props) {
@@ -43,7 +50,13 @@ export function summarize(sessions, { from, to }, source, hourly) {
       if (!(from <= at && at <= to)) continue
       add(total, t)
       add(row, t)
-      add(bucket(models, t.model, { model: t.model }), t)
+      if (Array.isArray(t.modelBreakdown) && t.modelBreakdown.length) {
+        for (const slice of t.modelBreakdown) {
+          addModelSlice(bucket(models, slice.model, { model: slice.model }), slice)
+        }
+      } else {
+        add(bucket(models, t.model, { model: t.model }), t)
+      }
       add(bucket(projects, key, { id: key, name: s.project || s.cwd || '', unknownProject, count: 0 }), t)
       const date = new Date(at)
       const time = hourly ? date.setMinutes(0, 0, 0) : date.setHours(0, 0, 0, 0)

@@ -4,8 +4,8 @@ const path = require('node:path')
 const http = require('node:http')
 const { createHash } = require('node:crypto')
 const { createScanner } = require('./backend/session-parser')
-const { getPricingCatalog } = require('./backend/pricing')
-const { createSettingsStore } = require('./backend/settings-store')
+const { getPricingCatalog, getPricingFingerprint } = require('./backend/pricing')
+const { createSettingsStore, createMemorySettingsStore } = require('./backend/settings-store')
 const { createDemoScanner } = require('./backend/demo-fixture')
 
 const host = '127.0.0.1'
@@ -52,7 +52,7 @@ function overview(result, settings, { includeRows = false, demo = false } = {}) 
   const sessions = result.sessions.map(({ steps, turns, ...s }) => ({ ...s,
     turns: turns.map(({ toolCalls, ...turn }) => turn) }))
   const payload = { ...result, sessions, demo, uptimeSec: Math.floor(process.uptime()), settings,
-    pricingCatalog: getPricingCatalog(settings.pricingOverrides) }
+    pricingCatalog: getPricingCatalog(settings.pricingOverrides, { ignoreConfig: demo }) }
   if (includeRows) {
     // Retain compact rows only for legacy /data clients.
     payload.rows = sessions.map(s => ({ id: s.id, name: s.name, at: s.updatedAt, model: s.model,
@@ -63,23 +63,23 @@ function overview(result, settings, { includeRows = false, demo = false } = {}) 
   return payload
 }
 
+// Hash all observable session, account, pricing, and settings state to prevent false 304s.
 function computeOverviewEtag(result, settings, demo) {
-  const top = result.sessions[0]
-  const fingerprint = [
-    demo ? 'demo' : 'live',
-    result.totalFiles,
-    result.sessions.length,
-    top?.id || '',
-    top?.updatedAt || '',
-    top?.usage?.totalTokens || 0,
-    result.safety.totalCalls,
-    result.safety.totalTokens,
-    result.account?.quotaAt || '',
-    result.accounts.length,
-    Math.floor(result.now / 15000),
-    JSON.stringify(settings)
-  ].join('|')
-  return 'W/"' + createHash('sha1').update(fingerprint).digest('base64url').slice(0, 18) + '"'
+  const h = createHash('sha1')
+  h.update(demo ? 'demo|' : 'live|')
+  h.update(`${result.totalFiles}|${result.sessions.length}|${result.safety.totalCalls}|${result.safety.totalTokens}|`)
+  h.update(`${result.pricingFingerprint || getPricingFingerprint(settings.pricingOverrides, { ignoreConfig: demo })}|`)
+  h.update(`${Math.floor(result.now / 15000)}|${JSON.stringify(settings)}|`)
+  for (const s of result.sessions) {
+    h.update(`${s.id}:${s.name}:${s.updatedAt}:${s.turns.length}:${s.usage.totalTokens}:${s.costUsd}:${s.isActive ? 1 : 0}:${s.avgTps ?? ''};`)
+  }
+  for (const a of result.accounts) {
+    h.update(`${a.accountTag}:${a.quotaAt}:${a.primary?.usedPercent ?? ''}:${a.secondary?.usedPercent ?? ''};`)
+  }
+  if (result.account) {
+    h.update(`def:${result.account.accountTag ?? ''}:${result.account.quotaAt ?? ''}`)
+  }
+  return 'W/"' + h.digest('base64url').slice(0, 20) + '"'
 }
 
 const columns = ['sessionId', 'name', 'project', 'source', 'turnId', 'updatedAt', 'model', 'inputTokens',
@@ -126,7 +126,8 @@ function exportUsage(res, result, params) {
 
 function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
   scanner = demo ? createDemoScanner() : createScanner(),
-  store = createSettingsStore() } = {}) {
+  store = demo ? createMemorySettingsStore({ currency: 'USD', locale: 'en' }) : createSettingsStore() } = {}) {
+  const mode = demo ? 'demo' : 'live'
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
@@ -148,7 +149,10 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
       if (method === 'POST') {
         if (route === '/api/shutdown') {
           json(res, { ok: true })
-          setTimeout(() => server.close(), 150)
+          setTimeout(() => {
+            server.close()
+            server.closeIdleConnections?.()
+          }, 150)
           return
         }
         if (route === '/api/settings') {
@@ -162,7 +166,9 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
         }
       }
       if (method !== 'GET') return res.writeHead(405).end()
-      if (route === '/health') return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('usage-monitor')
+      if (route === '/health') {
+        return res.writeHead(200, { 'Content-Type': 'text/plain', 'X-Monitor-Mode': mode }).end('usage-monitor')
+      }
       if (route === '/' && !fs.existsSync(path.join(__dirname, 'app.js'))) {
         return res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8' }).end(setupPage)
       }
@@ -217,7 +223,7 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
 
 if (require.main === module) {
   const demo = process.argv.includes('--demo') || process.env.CODEX_USAGE_MONITOR_DEMO === '1'
-  const port = Number(process.env.USAGE_PORT || 48731)
+  const port = Number(process.env.USAGE_PORT || (demo ? 48732 : 48731))
   createServer({ demo }).listen(port, host)
 }
 module.exports = { createServer }

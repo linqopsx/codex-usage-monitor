@@ -13,33 +13,39 @@ import { Choices, Metric, ModelsTable, Panel } from '../components/Common'
 import { ActivityHeatmap } from '../components/ActivityHeatmap'
 import { fmtCurrency, fmtDate, fmtPercent, fmtTokens, getRangeBounds, hitRate } from '../utils/format'
 import { useI18n } from '../utils/i18n'
-import { buildShareCardSvg } from '../utils/shareCard'
+import { buildShareCardSvg, renderShareCardPng } from '../utils/shareCard'
 import { buildHeatmap, summarize, summarizeGuardian } from '../../backend/consumption.mjs'
 
-async function download(format, source, bounds, t) {
+async function download(format, source, range, bounds, t) {
   try {
     const params = new URLSearchParams({ format, source, range: 'custom', ...bounds })
     const response = await fetch('/api/export?' + params)
     if (!response.ok) throw new Error(String(response.status))
     const link = document.createElement('a')
     link.href = URL.createObjectURL(await response.blob())
-    link.download = `codex-${fmtDate(bounds.from)}-${fmtDate(bounds.to)}.${format}`
+    link.download = range === 'all' ? `codex-all-${fmtDate(bounds.to)}.${format}` : `codex-${fmtDate(bounds.from)}-${fmtDate(bounds.to)}.${format}`
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 30000)
     toast.success(t(`Exported ${format.toUpperCase()}`, `${format.toUpperCase()} 已导出`))
   } catch (err) { toast.error(t(`Export failed: ${err.message}`, `导出失败：${err.message}`)) }
 }
 
-function downloadShareCard(opts, t) {
+async function downloadShareCard(opts, t) {
   try {
     const svg = buildShareCardSvg(opts)
-    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+    let blob, ext = 'png'
+    try {
+      blob = await renderShareCardPng(svg, 2)
+    } catch {
+      blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+      ext = 'svg'
+    }
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
-    link.download = `codex-usage-card-${fmtDate(opts.bounds.to)}.svg`
+    link.download = `codex-usage-card-${fmtDate(opts.bounds.to)}.${ext}`
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-    toast.success(t('Share card exported (SVG)', '分享卡片已导出 (SVG)'))
+    toast.success(t(`Share card exported (${ext.toUpperCase()})`, `分享卡片已导出 (${ext.toUpperCase()})`))
   } catch (err) { toast.error(t(`Card export failed: ${err.message}`, `卡片导出失败：${err.message}`)) }
 }
 
@@ -78,7 +84,7 @@ function GuardianSafetyCard({ events, bounds, normal, money }) {
   </Panel>
 }
 
-export function ConsumptionView({ overview, settings, inspect }) {
+export function ConsumptionView({ overview, effectiveAccount, settings, inspect }) {
   const { t, isEn } = useI18n()
   const dark = useColorScheme().resolvedColorScheme === 'dark'
   const ranges = {
@@ -91,10 +97,15 @@ export function ConsumptionView({ overview, settings, inspect }) {
   const [metric, setMetric] = useState('tokens')
   const [start, setStart] = useState(() => fmtDate(overview.now - 6 * 86400000))
   const [end, setEnd] = useState(() => fmtDate(overview.now))
-  const bounds = useMemo(() => getRangeBounds(range, overview.account, start, end, overview.now), [range, overview, start, end])
+  const bounds = useMemo(() => getRangeBounds(range, effectiveAccount || overview.account, start, end, overview.now), [range, effectiveAccount, overview, start, end])
   const hourly = range === 'today' || range === 'cycle5h'
   const data = useMemo(() => bounds && summarize(overview.sessions, bounds, source, hourly), [overview, bounds, source, hourly])
   const heatmap = useMemo(() => buildHeatmap(overview.sessions, overview.now, 52, source), [overview.sessions, overview.now, source])
+  const selectDate = date => {
+    setStart(date)
+    setEnd(date)
+    setRange('custom')
+  }
   const normal = useMemo(() => {
     if (!bounds) return 0
     if (source === 'all') return data.total.usage.totalTokens
@@ -122,11 +133,11 @@ export function ConsumptionView({ overview, settings, inspect }) {
           <Choices label={t('Chart metric', '图表指标')} items={{ tokens: 'Tokens', cost: t('Cost', '费用') }} value={metric} onChange={setMetric} /></Group>
         <Group gap={4}>
           <Button size="sm" variant="secondary" disabled={!bounds || !data} icon={<Download size={14} />}
-            onClick={() => downloadShareCard({ data, rangeLabel: ranges[range], sourceLabel: sources[source], bounds, settings, dark, isEn }, t)}>
+            onClick={() => downloadShareCard({ data, range, rangeLabel: ranges[range], sourceLabel: sources[source], bounds, settings, dark, isEn }, t)}>
             {t('Share Card', '分享卡片')}
           </Button>
           {['csv', 'json'].map(f => <Button key={f} size="sm" disabled={!bounds} icon={<Download size={14} />}
-            onClick={() => download(f, source, bounds, t)}>{f.toUpperCase()}</Button>)}
+            onClick={() => download(f, source, range, bounds, t)}>{f.toUpperCase()}</Button>)}
         </Group>
       </Group>
     </Stack></Panel>
@@ -134,8 +145,8 @@ export function ConsumptionView({ overview, settings, inspect }) {
       <Panel title={t('Usage Summary', '用量总览')} className="full" action={<small>{ranges[range]} · {sources[source]}</small>}>
         <div className="metrics summary">
           <Metric label={t('Total Tokens', '总 Token')} value={fmtTokens(u.totalTokens)}>
-            {t(`Uncached ${fmtTokens(u.inputTokens - u.cachedInputTokens)} · Cached ${fmtTokens(u.cachedInputTokens)} · Out ${fmtTokens(u.outputTokens)}`,
-              `新输入 ${fmtTokens(u.inputTokens - u.cachedInputTokens)} · 缓存 ${fmtTokens(u.cachedInputTokens)} · 输出 ${fmtTokens(u.outputTokens)}`)}
+            {t(`Uncached ${fmtTokens(Math.max(0, u.inputTokens - u.cachedInputTokens))} · Cached ${fmtTokens(u.cachedInputTokens)} · Out ${fmtTokens(u.outputTokens)}`,
+              `新输入 ${fmtTokens(Math.max(0, u.inputTokens - u.cachedInputTokens))} · 缓存 ${fmtTokens(u.cachedInputTokens)} · 输出 ${fmtTokens(u.outputTokens)}`)}
           </Metric>
           <Metric label={t('Est. Cost', '预估费用')} value={money(data.total.costUsd)}>{t(`Cache saved ${money(data.total.savedUsd)}`, `缓存已省 ${money(data.total.savedUsd)}`)}</Metric>
           <Metric label={t('Cache Hit Rate', '缓存命中率')} value={fmtPercent(hitRate(u))}>{t(`${fmtTokens(u.cachedInputTokens)} cached tokens`, `命中 ${fmtTokens(u.cachedInputTokens)} tokens`)}</Metric>
@@ -144,7 +155,7 @@ export function ConsumptionView({ overview, settings, inspect }) {
           </Metric>
         </div>
       </Panel>
-      <ActivityHeatmap heatmap={heatmap} settings={settings} />
+      <ActivityHeatmap heatmap={heatmap} settings={settings} onSelectDate={selectDate} />
       <Panel title={t('Usage Trend', '消耗趋势')} action={<small>{hourly ? t('Hourly', '按小时') : t('Daily', '按天')} · {label}</small>}>
         {data.trend.length ? <AreaChart ariaLabel={t(`${label} trend`, `${label}消耗趋势`)} height={180} xKey="label" series={[{ key: 'value', label, color: 'var(--lg-brand)' }]}
           data={data.trend.map(item => ({ label: item.label, value: amount(item) }))} showDataTableToggle={false} valueFormatter={format} tickFormatter={format} /> : <Empty title={t('No usage data', '暂无用量')} />}

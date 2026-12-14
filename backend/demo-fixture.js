@@ -1,10 +1,11 @@
 'use strict'
-const { calculateCost } = require('./pricing')
+const { calculateCost, createPricingSnapshot } = require('./pricing')
 const { computeQuotaPace } = require('./quota-pace')
 
 function createDemoScanner(anchorNow = Date.now()) {
   async function scan(overrides = {}) {
     const now = anchorNow
+    const pricingSnapshot = createPricingSnapshot(overrides, { ignoreConfig: true })
     const iso = ms => new Date(ms).toISOString()
     const day = 86400000
 
@@ -13,7 +14,7 @@ function createDemoScanner(anchorNow = Date.now()) {
         inputTokens: inT, cachedInputTokens: cacheT, cacheWriteInputTokens: 0,
         outputTokens: outT, reasoningOutputTokens: reasonT, totalTokens: inT + outT
       }
-      const { usd, savedUsd, tier } = calculateCost(model, usage, overrides)
+      const { usd, savedUsd, tier } = calculateCost(model, usage, pricingSnapshot)
       const tps = durMs >= 500 && outT > 0 ? outT * 1000 / durMs : null
       const step = { timestamp: iso(at - 1000), turnId, responseId: `demo-${turnId}`, model, usage, costUsd: usd, savedUsd, tier }
       const turn = {
@@ -119,7 +120,7 @@ function createDemoScanner(anchorNow = Date.now()) {
       })
     ]
 
-    // Deterministic historical sessions across the past 65 days for rich Usage Trend & 90-day Heatmap visuals.
+    // Deterministic historical sessions across the past 65 days for rich Usage Trend & 52-week Heatmap visuals.
     const projects = [
       ['/workspace/codex-usage-monitor', 'codex-usage-monitor', 'gpt-5.4', 'vscode'],
       ['/workspace/lec-orbit', 'lec-orbit', 'gpt-5.4', 'vscode'],
@@ -156,7 +157,7 @@ function createDemoScanner(anchorNow = Date.now()) {
     const guardianEvents = [0, 1, 2, 4, 6].map(d => {
       const gUsage = { inputTokens: 18400, cachedInputTokens: 14200, outputTokens: 620, totalTokens: 19020 }
       return { at: iso(now - d * day - 120_000), model: 'codex-auto-review', tokens: gUsage.totalTokens,
-        costUsd: calculateCost('codex-auto-review', gUsage, overrides).usd, sessionId: 'demo-main' }
+        costUsd: calculateCost('codex-auto-review', gUsage, pricingSnapshot).usd, sessionId: 'demo-main' }
     })
     const safety = {
       totalCalls: guardianEvents.length,
@@ -171,7 +172,7 @@ function createDemoScanner(anchorNow = Date.now()) {
     }
 
     return {
-      now, codexHome: '[Demo Mode · Synthetic Fixtures]', scanMs: 2.4, skipped: 0,
+      now, codexHome: '[Demo Mode · Synthetic Fixtures]', pricingFingerprint: pricingSnapshot.fingerprint, scanMs: 2.4, skipped: 0,
       totalFiles: sessions.length, parsedFiles: 0, incrementalFiles: 0,
       sessions, safety, account: proAccount, accounts: [proAccount, plusAccount]
     }

@@ -88,25 +88,21 @@ function install() {
   }
   console.log(`Installed ${name} at ${dest}`)
   if (!values.dir) {
+    const currentVersion = JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8')).version
     const cacheRoot = path.join(home, 'plugins', 'cache')
-    if (fs.existsSync(cacheRoot)) {
+    if (currentVersion && fs.existsSync(cacheRoot)) {
       for (const market of fs.readdirSync(cacheRoot, { withFileTypes: true })) {
         if (!market.isDirectory()) continue
-        const pluginCache = path.join(cacheRoot, market.name, name)
-        if (!fs.existsSync(pluginCache)) continue
-        for (const ver of fs.readdirSync(pluginCache, { withFileTypes: true })) {
-          if (!ver.isDirectory()) continue
-          const verDir = path.join(pluginCache, ver.name)
-          if (!fs.existsSync(path.join(verDir, manifest))) continue
-          for (const file of files) {
-            if (file === manifest) continue
-            const source = path.join(root, file), target = path.join(verDir, file)
-            fs.mkdirSync(path.dirname(target), { recursive: true })
-            fs.copyFileSync(source, target)
-            if (file.startsWith('bin/')) fs.chmodSync(target, 0o755)
-          }
-          console.log(`Synced cached plugin copy at ${verDir}`)
+        const verDir = path.join(cacheRoot, market.name, name, currentVersion)
+        if (!fs.existsSync(path.join(verDir, manifest))) continue
+        for (const file of files) {
+          if (file === manifest) continue
+          const source = path.join(root, file), target = path.join(verDir, file)
+          fs.mkdirSync(path.dirname(target), { recursive: true })
+          fs.copyFileSync(source, target)
+          if (file.startsWith('bin/')) fs.chmodSync(target, 0o755)
         }
+        console.log(`Synced cached plugin copy at ${verDir}`)
       }
     }
   }

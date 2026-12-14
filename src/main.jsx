@@ -16,11 +16,14 @@ import { SettingsView } from './views/SettingsView'
 import { I18nContext, createI18n, resolveLang } from './utils/i18n'
 
 const views = { overview: OverviewView, consumption: ConsumptionView, details: DetailsView, settings: SettingsView }
+const initialTheme = ['dark', 'light', 'system'].includes(document.documentElement.dataset.theme)
+  ? document.documentElement.dataset.theme : 'dark'
 
 function App() {
   const [view, setView] = useState('overview')
   const data = useMonitorData(view)
-  const { settings, overview, stopped, error, refresh } = data
+  const { settings, overview, lowQuotaPool, stopped, error, refresh } = data
+  const theme = settings.theme || initialTheme
   const lang = resolveLang(settings.locale)
   const i18n = useMemo(() => createI18n(lang), [lang])
   const { t } = i18n
@@ -33,20 +36,20 @@ function App() {
     root.setProperty('--scale', ({ sm: .92, md: 1, lg: 1.08 })[settings.fontScale] || 1)
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
     const syncChrome = () => {
-      const dark = settings.theme === 'dark' || (settings.theme === 'system' && mq?.matches)
+      const dark = theme === 'dark' || (theme === 'system' && mq?.matches)
       const meta = document.querySelector('meta[name="theme-color"]')
       if (meta) meta.setAttribute('content', dark ? '#0b0c0e' : '#ffffff')
     }
     syncChrome()
     mq?.addEventListener?.('change', syncChrome)
     return () => mq?.removeEventListener?.('change', syncChrome)
-  }, [lang, settings.accentColor, settings.fontScale, settings.theme])
+  }, [lang, settings.accentColor, settings.fontScale, theme])
   useLayoutEffect(() => {
-    const threshold = settings.lowQuotaAlertPercent || 0
-    const pools = [overview?.account?.primary, overview?.account?.secondary]
-    const low = threshold > 0 ? pools.find(p => p?.remainingPercent != null && p.remainingPercent <= threshold) : null
-    document.title = low ? `⚠ ${Math.round(low.remainingPercent)}% · Codex Usage Monitor` : 'Codex Usage Monitor'
-  }, [overview?.account, settings.lowQuotaAlertPercent])
+    // Keep the "Codex Usage Monitor" title prefix intact so Windows docking/window lookup always matches.
+    document.title = lowQuotaPool
+      ? `Codex Usage Monitor · ⚠ ${Math.round(lowQuotaPool.remainingPercent)}%`
+      : 'Codex Usage Monitor'
+  }, [lowQuotaPool])
   function navigate(next) {
     setView(next)
     window.scrollTo(0, 0)
@@ -56,7 +59,7 @@ function App() {
     navigate('overview')
   }
   return <I18nContext.Provider value={i18n}>
-    <UIProvider locale={lang === 'zh-CN' ? 'zh-CN' : 'en-US'} colorScheme={settings.theme || 'dark'} syncDocumentTheme>
+    <UIProvider locale={lang === 'zh-CN' ? 'zh-CN' : 'en-US'} colorScheme={theme} syncDocumentTheme>
       {stopped ? <Empty title={t('Local monitor service stopped', '本地监控服务已停止')}
         description={t('Restart the service via CLI or Start.ps1, then refresh this page.', '运行 Start.ps1 重新启动服务，然后刷新此页面。')} /> : <>
         <Header {...data} view={view} navigate={navigate} />

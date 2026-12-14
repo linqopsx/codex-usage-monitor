@@ -33,7 +33,7 @@
   --danger: #ff717d;
 }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="system"] {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
     --lg-bg: #0b0c0e;
     --shell-bg: #0b0c0e;

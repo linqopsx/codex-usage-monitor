@@ -68,13 +68,11 @@ function SessionPicker({ sessions, auto, pinned, pin }) {
   </div>
 }
 
-export function Header({ overview, auto, pinned, pin, view, navigate, paused, setPaused, error, refresh, settings, updateSettings }) {
+export function Header({ overview, auto, pinned, pin, view, navigate, paused, setPaused, error, refresh, lowQuotaPool, updateSettings }) {
   const { t } = useI18n()
   const dark = useColorScheme().resolvedColorScheme === 'dark'
   const sessions = overview?.sessions || []
-  const threshold = settings?.lowQuotaAlertPercent || 0
-  const lowQuota = threshold > 0 && [overview?.account?.primary, overview?.account?.secondary]
-    .some(p => p?.remainingPercent != null && p.remainingPercent <= threshold)
+  const lowQuota = Boolean(lowQuotaPool)
   const tabs = [
     { value: 'overview', label: t('Overview', '实时监控'), icon: <CircleDot /> },
     { value: 'consumption', label: t('Usage', '用量统计'), icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 20V10m8 10V4m8 16v-6" /></svg> },

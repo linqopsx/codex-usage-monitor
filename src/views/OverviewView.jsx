@@ -25,7 +25,7 @@ function Pool({ label, pool, mode, alertPercent }) {
     expired: [t('Pending', '待更新'), 'neutral']
   }
   const [status, baseTone] = pace[pool?.status] || pace.expired
-  const isLow = alertPercent > 0 && pool?.remainingPercent != null && pool.remainingPercent <= alertPercent
+  const isLow = alertPercent > 0 && pool?.status !== 'expired' && pool?.remainingPercent != null && pool.remainingPercent <= alertPercent
   const tone = isLow && baseTone === 'success' ? 'warning' : baseTone
   const isRem = mode === 'remaining'
   const value = isRem ? pool?.remainingPercent : pool?.usedPercent
@@ -60,7 +60,7 @@ function QuotaPoolsCard({ account, accounts, selectedAccount, setSelectedAccount
         const active = acc.accountTag === account?.accountTag
         const tag = `${(acc.plan || 'acc').toUpperCase()} · ${acc.accountTag.slice(0, 6)}`
         return <Tag key={acc.accountTag} size="sm" selected={active} tone={active ? 'brand' : 'neutral'}
-          onPress={() => setSelectedAccount(acc.accountTag)}>{tag}</Tag>
+          onPress={() => setSelectedAccount(selectedAccount === acc.accountTag ? '' : acc.accountTag)}>{tag}</Tag>
       })}
     </div>}
     <Pool label="5h" pool={account?.primary} mode={settings.quotaDisplayMode} alertPercent={settings.lowQuotaAlertPercent} />
@@ -183,16 +183,12 @@ function RecentSessionsCard({ sessions, settings, inspect, current }) {
   </Panel>
 }
 
-export function OverviewView({ overview, settings, updateSettings, session, inspect, selectedAccount, setSelectedAccount }) {
+export function OverviewView({ overview, settings, updateSettings, session, inspect, accounts, effectiveAccount, selectedAccount, setSelectedAccount }) {
   const { t } = useI18n()
-  const accounts = overview.accounts || []
-  const account = accounts.find(a => a.accountTag === selectedAccount)
-    || accounts.find(a => a.accountTag === session?.accountTag)
-    || overview.account
   return <div className="dashboard">
     {session && <LiveMetricsCard s={session} settings={settings} />}
     {session && <ContextWindowCard s={session} />}
-    <QuotaPoolsCard {...{ account, accounts, selectedAccount, setSelectedAccount, settings, updateSettings }} />
+    <QuotaPoolsCard {...{ account: effectiveAccount, accounts, selectedAccount, setSelectedAccount, settings, updateSettings }} />
     {session ? <>
       <SessionBreakdownCard s={session} />
       <RecentSessionsCard sessions={overview.sessions} current={session.id} {...{ settings, inspect }} />

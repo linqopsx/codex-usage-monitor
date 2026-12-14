@@ -5,16 +5,17 @@ const { once } = require('node:events')
 const path = require('node:path')
 const { setTimeout: sleep } = require('node:timers/promises')
 const { parseArgs } = require('node:util')
-const { dashboardUrl, ensureServer, isRunning } = require('./ensure-server')
+const { dashboardUrl, ensureServer, isRunning, probeServer } = require('./ensure-server')
 const { scan } = require('../backend/session-parser')
 const { createDemoScanner } = require('../backend/demo-fixture')
-const { createSettingsStore } = require('../backend/settings-store')
+const { createSettingsStore, createMemorySettingsStore } = require('../backend/settings-store')
 const { createServer } = require('../server')
 const { summarize, summarizeGuardian } = require('../backend/consumption.mjs')
 const { fmtCountdown, fmtCurrency, fmtPercent, fmtSec, fmtTokens, fmtTps, getRangeBounds, hitRate } = require('../backend/format.mjs')
 
 const ranges = ['today', 'cycle5h', 'cycle7d', '7d', '14d', '30d', 'all']
 const sources = ['all', 'vscode', 'cli', 'exec', 'terminal', 'subagent']
+const langs = ['en', 'zh-CN']
 const help = `Codex Usage Monitor · codex-usage-monitor [command] [options]
   (default)   [--port 48731] [--demo] [--browser]
                                            Start monitor if needed and open dashboard
@@ -22,7 +23,7 @@ const help = `Codex Usage Monitor · codex-usage-monitor [command] [options]
   ensure      [--port 48731] [--demo]      Start if needed; print JSON status
   status      [--port 48731] [--demo] [--json] [--lang en|zh-CN]
                                            Server, quota pace and latest session
-  statusline  [--demo] [--plain] [--json] [--lang en|zh-CN]
+  statusline  [--port 48731] [--demo] [--plain] [--json] [--lang en|zh-CN]
                                            Single-line compact status for tmux / Starship / CLI
   summary     [--range ${ranges.join('|')}]
               [--source ${sources.join('|')}] [--demo] [--json] [--lang en|zh-CN]
@@ -34,7 +35,10 @@ const help = `Codex Usage Monitor · codex-usage-monitor [command] [options]
   help | --help`
 
 function resolveCliLang(flag, settings) {
-  if (flag === 'en' || flag === 'zh-CN') return flag
+  if (flag != null) {
+    if (!langs.includes(flag)) throw new Error(`Invalid --lang "${flag}". Expected: ${langs.join(' | ')}`)
+    return flag
+  }
   if (settings?.locale === 'en' || settings?.locale === 'zh-CN') return settings.locale
   const env = process.env.LC_ALL || process.env.LANG || ''
   return /^zh/i.test(env) ? 'zh-CN' : 'en'
@@ -77,22 +81,47 @@ async function runScan(settings, demo) {
   return demo ? createDemoScanner().scan(settings.pricingOverrides) : scan(settings.pricingOverrides)
 }
 
-async function status(port, settings, demo) {
-  const [running, { account, sessions }] = await Promise.all([isRunning(port), runScan(settings, demo)])
+function buildStatusReport(url, port, running, { account, sessions }, settings) {
   const s = sessions.find(item => item.isActive) ?? sessions[0]
   const last = s?.turns.at(-1)
   const session = s ? { name: s.name, isActive: s.isActive, updatedAt: s.updatedAt, model: s.model,
     effort: s.reasoningEffort, contextPercent: s.contextBreakdown.usedPercent,
-    tps: last.tps, ttftMs: last.ttftMs, ...amounts(s, settings) } : null
-  return { url: dashboardUrl(port), port, running, quotaAt: account?.quotaAt ?? null,
+    tps: last?.tps ?? null, ttftMs: last?.ttftMs ?? null, ...amounts(s, settings) } : null
+  return { url, port, running, quotaAt: account?.quotaAt ?? null,
     quota: { primary: account?.primary ?? null, secondary: account?.secondary ?? null }, session }
+}
+
+async function fetchWarmOverview(port, expectedMode) {
+  try {
+    const probe = await probeServer(port, 200)
+    if (!probe.running || probe.mode !== expectedMode) return null
+    const res = await fetch(dashboardUrl(port) + 'api/overview', { signal: AbortSignal.timeout(400) })
+    if (!res.ok) return null
+    return await res.json()
+  } catch {
+    return null
+  }
+}
+
+async function status(port, settings, demo, { preferWarm = false } = {}) {
+  const expectedMode = demo ? 'demo' : 'live'
+  if (preferWarm && Number.isInteger(port) && port >= 1 && port <= 65535) {
+    const warm = await fetchWarmOverview(port, expectedMode)
+    if (warm) return buildStatusReport(dashboardUrl(port), port, true, warm, warm.settings || settings)
+  }
+  const url = Number.isInteger(port) && port >= 1 && port <= 65535 ? dashboardUrl(port) : null
+  const [probe, data] = await Promise.all([
+    url ? probeServer(port) : Promise.resolve({ running: false, mode: null }),
+    runScan(settings, demo)
+  ])
+  return buildStatusReport(url, port, probe.running && probe.mode === expectedMode, data, settings)
 }
 
 function printStatus({ url, running, quota, session: s }, settings, lang, plain) {
   const c = makePalette(plain)
   const isEn = lang !== 'zh-CN'
   const state = running ? c.green(isEn ? 'running' : '运行中') : c.dim(isEn ? 'stopped' : '已停止')
-  console.log(`${c.bold('Codex Usage Monitor')}  ${c.cyan(url)}  [${state}]`)
+  console.log(`${c.bold('Codex Usage Monitor')}  ${c.cyan(url || '')}  [${state}]`)
   const tone = st => st === 'overpace' || st === 'depleted' ? c.red : st === 'tight' ? c.yellow : c.green
   for (const [label, pool] of [[isEn ? '5h    ' : '5h  ', quota.primary], [isEn ? 'Weekly' : '每周', quota.secondary]]) {
     if (!pool) {
@@ -179,14 +208,13 @@ async function launch(exe, args) {
 }
 
 async function openWindows(port, options) {
+  dashboardUrl(port)
   const args = ['-NoProfile', '-WindowStyle', 'Hidden', '-File', path.resolve(__dirname, '..', 'Start.ps1'), '-Port', String(port)]
   if (options['dock-right']) args.push('-DockRight')
   if (options.compact) args.push('-Compact')
   if (options['top-most']) args.push('-TopMost')
   if (options.browser) args.push('-Browser')
-  const env = { ...process.env }
-  if (options.demo) env.CODEX_USAGE_MONITOR_DEMO = '1'
-  const child = spawn('powershell.exe', args, { env, windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] })
+  const child = spawn('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'ignore', 'inherit'] })
   const [code] = await once(child, 'exit')
   if (code !== 0) throw new Error(`Start.ps1 failed on port ${port}`)
 }
@@ -202,15 +230,21 @@ async function main() {
   if (rawCommand === 'help' || values.help) return console.log(help)
   if (positionals.length > 1) throw new Error(help)
   const command = rawCommand || 'open'
-  const port = Number(values.port ?? (process.env.USAGE_PORT || 48731))
   const demo = Boolean(values.demo || process.env.CODEX_USAGE_MONITOR_DEMO === '1')
   const plain = Boolean(values.plain || values['no-color'])
+  const rawPort = values.port ?? (demo && !process.env.USAGE_PORT ? 48732 : (process.env.USAGE_PORT || 48731))
+  const port = Number(rawPort)
 
   if (command === 'stop') return stop(port)
   if (command === 'start') {
+    const url = dashboardUrl(port)
     const server = createServer({ demo })
+    server.on('error', err => {
+      console.error(err.code === 'EADDRINUSE' ? `Port ${port} is already in use. Choose another --port or stop the existing service.` : err.message)
+      process.exitCode = 1
+    })
     server.listen(port, '127.0.0.1', () => {
-      console.log(`Codex Usage Monitor${demo ? ' [DEMO]' : ''} listening on ${dashboardUrl(port)}`)
+      console.log(`Codex Usage Monitor${demo ? ' [DEMO]' : ''} listening on ${url}`)
     })
     return
   }
@@ -218,9 +252,14 @@ async function main() {
   if (command === 'ensure' || command === 'open') {
     const result = await ensureServer({ port, demo })
     if (command === 'ensure') console.log(JSON.stringify(result))
-    if (!result.ok) throw new Error(`Cannot start monitor on port ${port}`)
+    if (!result.ok) {
+      if (result.error === 'mode-mismatch') {
+        throw new Error(`Port ${port} is already running in ${result.runningMode} mode. Pass a different --port or stop it first.`)
+      }
+      throw new Error(`Cannot start monitor on port ${port}`)
+    }
     if (command === 'open') {
-      const target = demo ? `${result.url}?lang=en` : result.url
+      const target = values.lang ? `${result.url}?lang=${encodeURIComponent(resolveCliLang(values.lang, null))}` : result.url
       if (process.platform === 'win32') await launch('cmd.exe', ['/d', '/c', 'start', '', target])
       else await launch(process.platform === 'darwin' ? 'open' : 'xdg-open', [target])
       console.log(`Opened ${target}${demo ? ' (demo mode)' : ''}`)
@@ -228,9 +267,11 @@ async function main() {
     return
   }
   if (!['status', 'statusline', 'summary'].includes(command)) throw new Error(help)
-  const settings = createSettingsStore().get()
+  const settings = demo ? createMemorySettingsStore({ currency: 'USD', locale: 'en' }).get() : createSettingsStore().get()
   const lang = resolveCliLang(values.lang, settings)
-  const report = command === 'summary' ? await summary(values, settings, demo) : await status(port, settings, demo)
+  const report = command === 'summary'
+    ? await summary(values, settings, demo)
+    : await status(port, settings, demo, { preferWarm: command === 'statusline' })
   if (values.json) return console.log(JSON.stringify(report))
   if (command === 'statusline') printStatusline(report, settings, lang, plain)
   else if (command === 'status') printStatus(report, settings, lang, plain)

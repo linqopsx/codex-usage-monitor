@@ -61,11 +61,16 @@ function Pricing({ settings, overview, updateSettings }) {
   const rates = r => (r ? Object.keys(fields).map(k => r[k]).join(' / ') : '—')
   const [rate, setRate] = useState(settings.exchangeRate)
   const [draft, setDraft] = useState(null)
+  const [saving, setSaving] = useState(false)
   async function save(id, values) {
-    const pricingOverrides = { ...settings.pricingOverrides }
-    if (values) pricingOverrides[id] = { ...pricingOverrides[id], ...values }
-    else delete pricingOverrides[id]
-    if (await updateSettings({ pricingOverrides })) setDraft(null)
+    if (saving) return
+    setSaving(true)
+    try {
+      const pricingOverrides = { ...settings.pricingOverrides }
+      if (values) pricingOverrides[id] = { ...pricingOverrides[id], ...values }
+      else delete pricingOverrides[id]
+      if (await updateSettings({ pricingOverrides })) setDraft(cur => (cur?.id === id ? null : cur))
+    } finally { setSaving(false) }
   }
   return <Stack gap="sm">
     <GroupBox title={t('Currency Conversion', '费用换算')}>

@@ -12,7 +12,7 @@ function dashboardUrl(port) {
 }
 
 // Bound the entire probe, including a listener that accepts but never finishes its reply.
-function isRunning(port, timeout = 500) {
+function probeServer(port, timeout = 500) {
   const url = dashboardUrl(port) + 'health'
   return new Promise(resolve => {
     const req = http.get(url, { agent: false, signal: AbortSignal.timeout(timeout) }, res => {
@@ -21,22 +21,41 @@ function isRunning(port, timeout = 500) {
         body += chunk
         if (body.length > 64) res.destroy()
       })
-      res.on('end', () => resolve(res.statusCode === 200 && body === 'usage-monitor'))
-      res.on('close', () => resolve(false))
-      res.on('error', () => resolve(false))
+      res.on('end', () => {
+        if (res.statusCode === 200 && body === 'usage-monitor') {
+          const headerMode = String(res.headers['x-monitor-mode'] || 'live').toLowerCase()
+          resolve({ running: true, mode: headerMode === 'demo' ? 'demo' : 'live' })
+        } else {
+          resolve({ running: false, mode: null })
+        }
+      })
+      res.on('close', () => resolve({ running: false, mode: null }))
+      res.on('error', () => resolve({ running: false, mode: null }))
     })
-    req.on('error', () => resolve(false))
+    req.on('error', () => resolve({ running: false, mode: null }))
   })
+}
+
+async function isRunning(port, timeout = 500) {
+  return (await probeServer(port, timeout)).running
 }
 
 async function ensureServer({ port = Number(process.env.USAGE_PORT || 48731),
   pluginRoot = path.resolve(__dirname, '..'), waitMs = 1200, demo = false } = {}) {
   const url = dashboardUrl(port)
-  if (await isRunning(port)) return { ok: true, url, port, started: false }
+  const expectedMode = demo ? 'demo' : 'live'
+  const existing = await probeServer(port)
+  if (existing.running) {
+    if (existing.mode !== expectedMode) {
+      return { ok: false, url, port, started: false, error: 'mode-mismatch', runningMode: existing.mode }
+    }
+    return { ok: true, url, port, started: false }
+  }
 
   const root = path.resolve(pluginRoot)
   const env = { ...process.env, USAGE_PORT: String(port) }
   if (demo) env.CODEX_USAGE_MONITOR_DEMO = '1'
+  else delete env.CODEX_USAGE_MONITOR_DEMO
   const child = spawn(process.execPath, [path.join(root, 'server.js')], {
     cwd: root, env, detached: true, windowsHide: true, stdio: 'ignore'
   })
@@ -46,8 +65,14 @@ async function ensureServer({ port = Number(process.env.USAGE_PORT || 48731),
   while (Date.now() < deadline) {
     await sleep(Math.min(150, deadline - Date.now()))
     const remaining = deadline - Date.now()
-    if (remaining > 0 && await isRunning(port, Math.min(500, remaining))) {
-      return { ok: true, url, port, started: true }
+    if (remaining > 0) {
+      const probe = await probeServer(port, Math.min(500, remaining))
+      if (probe.running) {
+        if (probe.mode !== expectedMode) {
+          return { ok: false, url, port, started: false, error: 'mode-mismatch', runningMode: probe.mode }
+        }
+        return { ok: true, url, port, started: true }
+      }
     }
     if (child.exitCode !== null) break
   }
@@ -91,4 +116,4 @@ if (require.main === module) {
   Promise.allSettled([drainInput(), warmDashboard()]).then(finish)
 }
 
-module.exports = { dashboardUrl, isRunning, ensureServer }
+module.exports = { dashboardUrl, probeServer, isRunning, ensureServer }

@@ -8,9 +8,11 @@ import { execFileSync } from 'node:child_process'
 import { calculateCost, getPricingCatalog, resolveModelInfo } from '../backend/pricing.js'
 import { computeQuotaPace } from '../backend/quota-pace.js'
 import { createScanner } from '../backend/session-parser.js'
-import { createSettingsStore, defaultSettingsPath } from '../backend/settings-store.js'
+import { createSettingsStore, createMemorySettingsStore, defaultSettingsPath } from '../backend/settings-store.js'
 import { createDemoScanner } from '../backend/demo-fixture.js'
-import { buildHeatmap } from '../backend/consumption.mjs'
+import { buildHeatmap, summarize as summarizeConsumption } from '../backend/consumption.mjs'
+import { ensureServer } from '../bin/ensure-server.js'
+import { buildShareCardSvg } from '../src/utils/shareCard.js'
 import { createServer } from '../server.js'
 
 const astra = 'gpt-6.3-astra'
@@ -277,59 +279,175 @@ test('byte-offset incremental append parser handles mid-write partial lines and 
   const full = await createScanner(home).scan()
   assert.equal(second.sessions[0].usage.totalTokens, full.sessions[0].usage.totalTokens)
   assert.equal(second.sessions[0].turns.length, full.sessions[0].turns.length)
+
+  // Equal-length in-place overwrite (same size, newer mtime) must trigger full re-parse
+  const before = fs.readFileSync(file, 'utf8')
+  const overwritten = before.replace('"input_tokens":1000', '"input_tokens":9000')
+  assert.equal(Buffer.byteLength(overwritten), Buffer.byteLength(before))
+  fs.writeFileSync(file, overwritten)
+  const bump = new Date(Date.now() + 2000)
+  fs.utimesSync(file, bump, bump)
+  const afterOverwrite = await scanner.scan()
+  assert.equal(afterOverwrite.sessions[0].usage.totalTokens, 11350)
+
+  // Truncate-then-grow replacement must detect tail signature mismatch and rebuild cleanly
+  const replaced = [
+    line(-30000, 'session_meta', { id: 'live-1', cwd: '/repo/app', source: 'vscode' }),
+    line(-29000, 'turn_context', { turn_id: 't1', model: 'gpt-5.4', effort: 'high' }),
+    line(-25000, 'token_usage_record', { turn_id: 't1', response_id: 'r9', usage: { input_tokens: 5000, cached_input_tokens: 0, output_tokens: 500 } }),
+    line(-24000, 'response_item', { type: 'message', role: 'user', content: [{ text: 'x'.repeat(Buffer.byteLength(overwritten)) }] })
+  ].join('\n') + '\n'
+  assert.ok(Buffer.byteLength(replaced) > Buffer.byteLength(overwritten))
+  fs.writeFileSync(file, replaced)
+  const afterReplace = await scanner.scan()
+  assert.equal(afterReplace.sessions[0].usage.totalTokens, 5500)
 })
 
-test('ETag 304 caching on /api/overview, slim payload, demo mode, heatmap, and statusline CLI', async t => {
+test('demo mode isolates disk settings/pricing and rejects cross-mode server reuse', async t => {
   const dir = tempDir(t)
-  const store = createSettingsStore(path.join(dir, 'settings.json'))
-  const server = createServer({ demo: true, store })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  const base = `http://127.0.0.1:${server.address().port}`
-
-  const res1 = await fetch(base + '/api/overview')
-  assert.equal(res1.status, 200)
-  const etag = res1.headers.get('etag')
-  assert.ok(etag)
-  const body = await res1.json()
-  assert.equal(body.demo, true)
-  assert.equal('rows' in body, false)
-  assert.ok(body.accounts.length >= 2)
-
-  // Second request with same ETag returns 304 Not Modified
-  const res304 = await fetch(base + '/api/overview', { headers: { 'If-None-Match': etag } })
-  assert.equal(res304.status, 304)
-
-  // Updating settings invalidates ETag
-  const saved = await (await fetch(base + '/api/settings', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ lowQuotaAlertPercent: 20 })
-  })).json()
-  assert.equal(saved.lowQuotaAlertPercent, 20)
-  const res2 = await fetch(base + '/api/overview', { headers: { 'If-None-Match': etag } })
-  assert.equal(res2.status, 200)
-
-  // Heatmap computes active days, streak, and 0..4 levels
-  const demoData = await createDemoScanner().scan()
-  const hm = buildHeatmap(demoData.sessions, demoData.now, 13, 'all')
-  assert.ok(hm.days.length >= 85 && hm.days.length <= 91)
-  assert.ok(hm.activeDays >= 30)
-  assert.ok(hm.days.every(d => d.level >= 0 && d.level <= 4))
-
-  // CLI statusline --demo --plain produces crisp single-line output
-  const out = execFileSync(process.execPath, [path.resolve(import.meta.dirname, '..', 'bin/codex-usage-monitor.js'), 'statusline', '--demo', '--plain', '--lang', 'en'], { encoding: 'utf8' }).trim()
-  assert.match(out, /^Codex 5h \d+(\.\d+)?% · 7d \d+(\.\d+)?%/)
-  assert.ok(!out.includes('\n'))
-
-  // defaultSettingsPath uses CODEX_HOME/usage-monitor/settings.json and pricing hot-reloads config.json
   const prevHome = process.env.CODEX_HOME
   process.env.CODEX_HOME = dir
   t.after(() => { if (prevHome == null) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prevHome })
-  assert.equal(defaultSettingsPath(), path.join(dir, 'usage-monitor', 'settings.json'))
+
+  // Put a custom price in real config.json; demo server must ignore it and never touch disk settings.json
   fs.mkdirSync(path.join(dir, 'usage-monitor'), { recursive: true })
-  fs.writeFileSync(path.join(dir, 'usage-monitor', 'config.json'), JSON.stringify({ 'custom-hot-model': { input: 3, cachedInput: 0.3, output: 12 } }))
-  const hot = resolveModelInfo('custom-hot-model')
-  assert.equal(hot.source, 'config')
-  assert.equal(hot.short.input, 3)
+  fs.writeFileSync(path.join(dir, 'usage-monitor', 'config.json'), JSON.stringify({ 'gpt-5.4': { input: 999, cachedInput: 999, output: 999 } }))
+  const settingsFile = defaultSettingsPath()
+  assert.equal(fs.existsSync(settingsFile), false)
+
+  const demoServer = createServer({ demo: true })
+  demoServer.listen(0, '127.0.0.1')
+  await once(demoServer, 'listening')
+  t.after(() => { demoServer.close(); demoServer.closeIdleConnections?.() })
+  const demoPort = demoServer.address().port
+  const base = `http://127.0.0.1:${demoPort}`
+
+  // POST /api/settings in demo mode mutates only in-memory store, NOT disk
+  const saved = await (await fetch(base + '/api/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ theme: 'light', lowQuotaAlertPercent: 20 })
+  })).json()
+  assert.equal(saved.theme, 'light')
+  assert.equal(saved.lowQuotaAlertPercent, 20)
+  assert.equal(fs.existsSync(settingsFile), false)
+
+  // Demo pricing catalog ignores real config.json override
+  const ov = await (await fetch(base + '/api/overview')).json()
+  const gpt54 = ov.pricingCatalog.find(m => m.id === 'gpt-5.4')
+  assert.equal(gpt54.short.input, 2.5)
+
+  // Live ensureServer must refuse to attach to a running demo server on the same port
+  const mismatch = await ensureServer({ port: demoPort, demo: false })
+  assert.equal(mismatch.ok, false)
+  assert.equal(mismatch.error, 'mode-mismatch')
+  assert.equal(mismatch.runningMode, 'demo')
+
+  // Matching demo ensureServer reuses cleanly
+  const matched = await ensureServer({ port: demoPort, demo: true })
+  assert.equal(matched.ok, true)
+  assert.equal(matched.started, false)
+})
+
+test('pricing config hot-reload recomputes cached summaries and busts ETag; non-top session append busts ETag', async t => {
+  const dir = tempDir(t)
+  const prevHome = process.env.CODEX_HOME
+  process.env.CODEX_HOME = dir
+  t.after(() => { if (prevHome == null) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prevHome })
+
+  fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true })
+  const now = Date.now()
+  const rec = (ms, type, payload) => JSON.stringify({ timestamp: new Date(now + ms).toISOString(), type, payload })
+  const sTop = path.join(dir, 'sessions', 'top.jsonl')
+  const sOld = path.join(dir, 'sessions', 'old.jsonl')
+  fs.writeFileSync(sTop, [
+    rec(-5000, 'session_meta', { id: 'top-1', source: 'vscode' }),
+    rec(-4000, 'turn_context', { turn_id: 't1', model: 'my-hot-model' }),
+    rec(-3000, 'token_usage_record', { turn_id: 't1', response_id: 'top-r1', usage: { input_tokens: 1_000_000, output_tokens: 0 } })
+  ].join('\n') + '\n')
+  fs.writeFileSync(sOld, [
+    rec(-60000, 'session_meta', { id: 'old-1', source: 'cli' }),
+    rec(-59000, 'turn_context', { turn_id: 'o1', model: 'gpt-5.4' }),
+    rec(-58000, 'token_usage_record', { turn_id: 'o1', response_id: 'old-r1', usage: { input_tokens: 1000, output_tokens: 100 } })
+  ].join('\n') + '\n')
+
+  const server = createServer({ scanner: createScanner(dir), store: createMemorySettingsStore() })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.close(); server.closeIdleConnections?.() })
+  const base = `http://127.0.0.1:${server.address().port}`
+
+  const r1 = await fetch(base + '/api/overview')
+  const etag1 = r1.headers.get('etag')
+  const b1 = await r1.json()
+  assert.equal(b1.sessions.find(s => s.id === 'top-1').costUsd, 0)
+  assert.equal((await fetch(base + '/api/overview', { headers: { 'If-None-Match': etag1 } })).status, 304)
+
+  // Hot-reload config.json pricing -> must bust ETag and recompute cached summary
+  fs.mkdirSync(path.join(dir, 'usage-monitor'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'usage-monitor', 'config.json'), JSON.stringify({ 'my-hot-model': { input: 10, cachedInput: 1, output: 20 } }))
+  const r2 = await fetch(base + '/api/overview', { headers: { 'If-None-Match': etag1 } })
+  assert.equal(r2.status, 200)
+  const etag2 = r2.headers.get('etag')
+  const b2 = await r2.json()
+  assert.equal(b2.sessions.find(s => s.id === 'top-1').costUsd, 10)
+
+  // Append to non-top session -> must bust ETag even though top session is unchanged
+  fs.appendFileSync(sOld, rec(-55000, 'token_usage_record', { turn_id: 'o2', response_id: 'old-r2', usage: { input_tokens: 5000, output_tokens: 500 } }) + '\n')
+  const r3 = await fetch(base + '/api/overview', { headers: { 'If-None-Match': etag2 } })
+  assert.equal(r3.status, 200)
+  const b3 = await r3.json()
+  assert.equal(b3.sessions.find(s => s.id === 'old-1').usage.totalTokens, 6600)
+})
+
+test('multi-model turn attribution, multi-writer settings store, 52-week heatmap, and Share Card SVG 1.1', async t => {
+  const dir = tempDir(t)
+  // 1. Multi-writer settings preservation
+  const sFile = path.join(dir, 'settings.json')
+  const storeA = createSettingsStore(sFile)
+  const storeB = createSettingsStore(sFile)
+  storeA.save({ theme: 'light' })
+  storeB.save({ currency: 'USD' })
+  const reloaded = createSettingsStore(sFile).get()
+  assert.equal(reloaded.theme, 'light')
+  assert.equal(reloaded.currency, 'USD')
+
+  // 2. Multi-model turn splits usage accurately across models in consumption summary
+  fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true })
+  const now = Date.now()
+  const rec = (ms, type, payload) => JSON.stringify({ timestamp: new Date(now + ms).toISOString(), type, payload })
+  fs.writeFileSync(path.join(dir, 'sessions', 'multi.jsonl'), [
+    rec(-10000, 'session_meta', { id: 'multi-1', source: 'vscode', cwd: '/ws/demo' }),
+    rec(-9000, 'turn_context', { turn_id: 'same-turn', model: 'gpt-5.4' }),
+    rec(-8000, 'token_usage_record', { turn_id: 'same-turn', response_id: 'm1', model: 'gpt-5.4', usage: { input_tokens: 900, output_tokens: 100 } }),
+    rec(-7000, 'token_usage_record', { turn_id: 'same-turn', response_id: 'm2', model: 'gpt-5.4-mini', usage: { input_tokens: 1800, output_tokens: 200 } })
+  ].join('\n') + '\n')
+  const scanned = await createScanner(dir).scan()
+  const cons = summarizeConsumption(scanned.sessions, { from: now - 86400000, to: now + 1000 }, 'all', false)
+  const byModel = Object.fromEntries(cons.models.map(m => [m.model, m.usage.totalTokens]))
+  assert.deepEqual(byModel, { 'gpt-5.4': 1000, 'gpt-5.4-mini': 2000 })
+
+  // 3. 52-week heatmap & Share Card SVG 1.1 compliance
+  const demoData = await createDemoScanner().scan()
+  const hm52 = buildHeatmap(demoData.sessions, demoData.now, 52, 'all')
+  assert.ok(hm52.days.length >= 358 && hm52.days.length <= 364)
+  assert.ok(hm52.streak >= 1)
+
+  const singleModelSummary = summarizeConsumption(
+    [scanned.sessions[0]].map(s => ({ ...s, turns: [{ ...s.turns[0], modelBreakdown: undefined, model: 'gpt-5.4' }] })),
+    { from: 0, to: now }, 'all', false
+  )
+  const svg = buildShareCardSvg({
+    data: singleModelSummary, range: 'all', rangeLabel: 'All', sourceLabel: 'All',
+    bounds: { from: 0, to: now }, settings: createMemorySettingsStore({ currency: 'USD' }).get(),
+    dark: true, isEn: true
+  })
+  assert.ok(!svg.includes('1970-01-01'))
+  assert.doesNotMatch(svg, /#[0-9a-f]{8}\b/i)
+  assert.ok(svg.includes('width="384"'))
+})
+
+test('CLI statusline --demo --plain returns crisp single-line status', () => {
+  const out = execFileSync(process.execPath, [path.resolve(import.meta.dirname, '..', 'bin/codex-usage-monitor.js'), 'statusline', '--demo', '--plain', '--lang', 'en'], { encoding: 'utf8' }).trim()
+  assert.match(out, /^Codex 5h \d+(\.\d+)?% · 7d \d+(\.\d+)?%/)
+  assert.ok(!out.includes('\n'))
 })

@@ -152,7 +152,7 @@ public static class CodexMonitorWindow {
         StringBuilder title = new StringBuilder(256);
         EnumWindows(delegate(IntPtr hwnd, IntPtr data) {
             if (!IsWindowVisible(hwnd) || GetWindowText(hwnd, title, title.Capacity) == 0 ||
-                !title.ToString().StartsWith("Codex Usage Monitor", StringComparison.Ordinal)) return true;
+                title.ToString().IndexOf("Codex Usage Monitor", StringComparison.Ordinal) < 0) return true;
             string name = Path.GetFileNameWithoutExtension(Image(hwnd)).ToLowerInvariant();
             if (name != "msedge" && name != "chrome") return true;
             result = hwnd;
@@ -478,7 +478,10 @@ try {
     $signal = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Local\CodexUsageMonitor.DockStop')
     try {
         [void]$signal.Reset()
-        $settingsFile = Join-Path (Split-Path $PSScriptRoot -Parent) 'data\settings.json'
+        $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+        $primarySettings = Join-Path $codexHome 'usage-monitor\settings.json'
+        $legacySettings = Join-Path (Split-Path $PSScriptRoot -Parent) 'data\settings.json'
+        $settingsFile = if (Test-Path -LiteralPath $primarySettings -PathType Leaf) { $primarySettings } elseif (Test-Path -LiteralPath $legacySettings -PathType Leaf) { $legacySettings } else { $primarySettings }
         [CodexMonitorWindow]::Follow([IntPtr]::new($MonitorHwnd), $LogicalWidth, $Pin, $EdgeOnly, $signal, $ReadyEvent, $settingsFile)
     } finally { $signal.Dispose() }
 } finally {

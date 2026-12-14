@@ -1,13 +1,18 @@
-import { fmtCurrency, fmtDate, fmtPercent, fmtTokens, hitRate } from './format'
+import { fmtCurrency, fmtDate, fmtPercent, fmtTokens, hitRate } from './format.js'
 
 const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+const clip = (s, max = 26) => {
+  const chars = Array.from(String(s ?? ''))
+  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : chars.join('')
+}
 
-export function buildShareCardSvg({ data, rangeLabel, sourceLabel, bounds, settings, dark, isEn }) {
+export function buildShareCardSvg({ data, range, rangeLabel, sourceLabel, bounds, settings, dark, isEn }) {
   const accent = /^#[\da-f]{6}$/i.test(settings.accentColor) ? settings.accentColor : '#3b96ff'
   const bg0 = dark ? '#0b0f17' : '#ffffff'
   const bg1 = dark ? '#121826' : '#f6f8fc'
   const card = dark ? '#161d2b' : '#ffffff'
-  const border = dark ? '#ffffff1a' : '#0f172a18'
+  const border = dark ? 'rgba(255,255,255,0.11)' : 'rgba(15,23,42,0.10)'
+  const track = dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)'
   const fg = dark ? '#f8fafc' : '#0f172a'
   const muted = dark ? '#94a3b8' : '#64748b'
   const ok = dark ? '#34d399' : '#059669'
@@ -15,29 +20,42 @@ export function buildShareCardSvg({ data, rangeLabel, sourceLabel, bounds, setti
   const u = data.total.usage
   const money = n => fmtCurrency(n, settings)
   const hit = fmtPercent(hitRate(u))
-  const period = `${fmtDate(bounds.from)} → ${fmtDate(bounds.to)}`
+  const firstTrend = data.trend.find(item => item.usage.totalTokens > 0)
+  const period = range === 'all'
+    ? (firstTrend ? `${fmtDate(firstTrend.time)} → ${fmtDate(bounds.to)}` : (isEn ? 'All Time' : '全部时段'))
+    : `${fmtDate(bounds.from)} → ${fmtDate(bounds.to)}`
+
   const topModels = [...data.models].sort((a, b) => b.usage.totalTokens - a.usage.totalTokens).slice(0, 3)
-  const maxModel = topModels[0]?.usage.totalTokens || 1
+  const totalModelTokens = data.total.usage.totalTokens || topModels.reduce((n, m) => n + m.usage.totalTokens, 0) || 1
 
   const trend = data.trend.slice(-14)
   const maxBar = Math.max(...trend.map(t => t.usage.totalTokens), 1)
-  const barW = trend.length ? Math.max(8, Math.floor((420 - (trend.length - 1) * 5) / trend.length)) : 16
-  const barsSvg = trend.map((item, i) => {
-    const h = Math.max(4, Math.round((item.usage.totalTokens / maxBar) * 92))
-    const x = 40 + i * (barW + 5)
-    const y = 398 - h
-    return `<rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="3" fill="${accent}" fill-opacity="${item.usage.totalTokens > 0 ? '0.88' : '0.18'}" />`
-  }).join('')
+  const chartWidth = 408
+  const gap = 6
+  const barW = trend.length ? Math.min(28, Math.max(8, Math.floor((chartWidth - (trend.length - 1) * gap) / trend.length))) : 16
+  const totalBarsW = trend.length ? trend.length * barW + (trend.length - 1) * gap : 0
+  const startX = 54 + Math.max(0, Math.floor((chartWidth - totalBarsW) / 2))
+  const barsSvg = trend.length
+    ? trend.map((item, i) => {
+      const h = Math.max(4, Math.round((item.usage.totalTokens / maxBar) * 96))
+      const x = startX + i * (barW + gap)
+      const y = 400 - h
+      return `<rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="3" fill="${accent}" fill-opacity="${item.usage.totalTokens > 0 ? '0.88' : '0.18'}" />`
+    }).join('')
+    : `<text x="258" y="352" text-anchor="middle" fill="${muted}" font-size="12.5">${esc(isEn ? 'No activity in range' : '当前区间暂无记录')}</text>`
 
-  const modelsSvg = topModels.map((m, i) => {
-    const y = 326 + i * 32
-    const w = Math.max(10, Math.round((m.usage.totalTokens / maxModel) * 230))
-    return `
-      <text x="516" y="${y}" fill="${fg}" font-size="12.5" font-weight="600">${esc(m.model)}</text>
-      <text x="900" y="${y}" text-anchor="end" fill="${muted}" font-size="11.5">${esc(fmtTokens(m.usage.totalTokens))} · ${esc(money(m.costUsd))}</text>
-      <rect x="516" y="${y + 7}" width="384" height="6" rx="3" fill="${border}" />
-      <rect x="516" y="${y + 7}" width="${w}" height="6" rx="3" fill="${i === 0 ? accent : i === 1 ? ok : '#a78bfa'}" />`
-  }).join('')
+  const modelsSvg = topModels.length
+    ? topModels.map((m, i) => {
+      const y = 324 + i * 34
+      const share = Math.min(1, m.usage.totalTokens / totalModelTokens)
+      const w = Math.max(8, Math.round(share * 384))
+      return `
+      <text x="516" y="${y}" fill="${fg}" font-size="12.5" font-weight="600">${esc(clip(m.model, 24))}</text>
+      <text x="900" y="${y}" text-anchor="end" fill="${muted}" font-size="11.5">${esc(fmtTokens(m.usage.totalTokens))} · ${esc(fmtPercent(share * 100))} · ${esc(money(m.costUsd))}</text>
+      <rect x="516" y="${y + 8}" width="384" height="6" rx="3" fill="${track}" />
+      <rect x="516" y="${y + 8}" width="${w}" height="6" rx="3" fill="${i === 0 ? accent : i === 1 ? ok : '#a78bfa'}" />`
+    }).join('')
+    : `<text x="708" y="352" text-anchor="middle" fill="${muted}" font-size="12.5">${esc(isEn ? 'No model usage' : '暂无模型数据')}</text>`
 
   const kpis = [
     [isEn ? 'TOTAL TOKENS' : '总 TOKEN', fmtTokens(u.totalTokens), isEn ? `Out ${fmtTokens(u.outputTokens)}` : `输出 ${fmtTokens(u.outputTokens)}`],
@@ -51,7 +69,7 @@ export function buildShareCardSvg({ data, rangeLabel, sourceLabel, bounds, setti
     return `
       <rect x="${x}" y="114" width="212" height="114" rx="14" fill="${card}" stroke="${border}" />
       <text x="${x + 18}" y="142" fill="${muted}" font-size="10.5" font-weight="600" letter-spacing="0.8">${esc(label)}</text>
-      <text x="${x + 18}" y="182" fill="${idx === 2 ? ok : fg}" font-size="28" font-weight="700">${esc(val)}</text>
+      <text x="${x + 18}" y="182" fill="${idx === 2 ? ok : fg}" font-size="27" font-weight="700">${esc(val)}</text>
       <text x="${x + 18}" y="208" fill="${muted}" font-size="12">${esc(sub)}</text>`
   }).join('')
 
@@ -84,10 +102,34 @@ export function buildShareCardSvg({ data, rangeLabel, sourceLabel, bounds, setti
   ${barsSvg}
 
   <rect x="498" y="250" width="426" height="174" rx="14" fill="${card}" stroke="${border}" />
-  <text x="516" y="278" fill="${muted}" font-size="11" font-weight="600" letter-spacing="0.7">${esc(isEn ? 'TOP MODELS' : '主力模型分布')}</text>
+  <text x="516" y="278" fill="${muted}" font-size="11" font-weight="600" letter-spacing="0.7">${esc(isEn ? 'TOP MODELS (SHARE OF TOTAL)' : '主力模型占比')}</text>
   ${modelsSvg}
 
   <text x="36" y="454" fill="${muted}" font-size="11.5">github.com/linqopsx/codex-usage-monitor</text>
   <text x="924" y="454" text-anchor="end" fill="${muted}" font-size="11.5">${esc(isEn ? 'Zero telemetry · 100% local' : '零遥测 · 100% 本地优先')}</text>
 </svg>`
+}
+
+export async function renderShareCardPng(svgMarkup, scale = 2) {
+  const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
+  const url = URL.createObjectURL(svgBlob)
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = reject
+      el.src = url
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = 960 * scale
+    canvas.height = 480 * scale
+    const ctx = canvas.getContext('2d')
+    ctx.scale(scale, scale)
+    ctx.drawImage(img, 0, 0, 960, 480)
+    return await new Promise((resolve, reject) => {
+      canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('Canvas export failed'))), 'image/png')
+    })
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }

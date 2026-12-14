@@ -50,6 +50,18 @@ function readJson(file) {
   }
 }
 
+function createMemorySettingsStore(initial = {}) {
+  let current = validate(initial, defaults)
+  return {
+    file: null,
+    get: () => current,
+    save(patch) {
+      current = validate(patch, current)
+      return current
+    }
+  }
+}
+
 function createSettingsStore(file) {
   const explicit = typeof file === 'string' && file.length > 0
   const target = explicit ? file : defaultSettingsPath()
@@ -63,7 +75,10 @@ function createSettingsStore(file) {
   }
 
   function save(patch) {
-    const next = validate(patch, current)
+    // Re-read latest on-disk settings before applying patch to avoid clobbering concurrent writers.
+    const latestOnDisk = readJson(target)
+    const base = latestOnDisk ? validate(latestOnDisk, current) : current
+    const next = validate(patch, base)
     fs.mkdirSync(path.dirname(target), { recursive: true })
     const temp = `${target}.${randomUUID()}.tmp`
     try {
@@ -76,4 +91,4 @@ function createSettingsStore(file) {
   return { file: target, get: () => current, save }
 }
 
-module.exports = { createSettingsStore, defaultSettingsPath }
+module.exports = { createSettingsStore, createMemorySettingsStore, defaultSettingsPath }

@@ -14,8 +14,8 @@ Codex Usage Monitor is designed as a **100% local-first** observability tool:
 
 | Version | Supported |
 | --- | --- |
-| `1.2.x` | Yes |
-| `< 1.2.0` | Upgrade to latest release |
+| `1.3.x` | Yes |
+| `< 1.3.0` | Upgrade to latest release |
 
 ## Reporting a Vulnerability
 

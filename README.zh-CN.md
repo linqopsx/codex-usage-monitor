@@ -86,7 +86,7 @@ pnpm run build
 pnpm run install:plugin
 ```
 
-安装器会在缺少 `app.js` 或 `app.css` 时自动构建，将运行文件复制到 `${CODEX_HOME}/plugins/codex-usage-monitor`（默认 `~/.codex/plugins/codex-usage-monitor`），再原子更新 `~/.agents/plugins/marketplace.json`，保留其他插件。前端已打包，运行时只需 Node.js 24+，无需 `node_modules`。源码目录里的本地设置和日志不会随插件复制。
+安装器会在缺少 `app.js` 或 `app.css` 时自动构建，将运行文件复制到 `${CODEX_HOME}/plugins/codex-usage-monitor`（默认 `~/.codex/plugins/codex-usage-monitor`），再原子更新 `~/.agents/plugins/marketplace.json`，保留其他插件。前端已打包，运行时只需 Node.js 22.12+，无需 `node_modules`。源码目录里的本地设置和日志不会随插件复制。
 
 在 Codex Desktop 的插件面板或 CLI 的 `/plugins` 中找到 **Codex Usage Monitor**，安装并启用；若客户端提示，请在 `/hooks` 中审阅并信任该钩子，然后新建会话。`SessionStart` 在启动、恢复、清空或压缩会话时检查 <http://127.0.0.1:48731/> 的服务，按需启动后台进程，失败也会放行会话。它不轮询工具调用；手动停服后，下次触发会再次启动。
 
