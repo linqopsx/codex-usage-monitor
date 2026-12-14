@@ -130,7 +130,7 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
   const mode = demo ? 'demo' : 'live'
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
-    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'")
     res.setHeader('X-Content-Type-Options', 'nosniff')
     const { headers, method } = req
     const port = req.socket.localPort

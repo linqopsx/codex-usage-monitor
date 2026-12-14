@@ -377,6 +377,7 @@ test('pricing config hot-reload recomputes cached summaries and busts ETag; non-
   const base = `http://127.0.0.1:${server.address().port}`
 
   const r1 = await fetch(base + '/api/overview')
+  assert.match(r1.headers.get('content-security-policy') || '', /img-src 'self' data: blob:/)
   const etag1 = r1.headers.get('etag')
   const b1 = await r1.json()
   assert.equal(b1.sessions.find(s => s.id === 'top-1').costUsd, 0)
