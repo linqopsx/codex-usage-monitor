@@ -51,14 +51,13 @@ Built to adapt seamlessly between the **Codex Desktop built-in right side panel 
 ### 1. Real-Time Monitoring (`Overview`)
 - **Compact 4-Column Live Telemetry**: Output throughput (`TPS` + valid-turn average), Time-to-First-Token (`TTFT` + average), prompt cache hit rate & saved cost, and per-turn / cumulative session cost (`USD $` / `CNY ¥`).
 - **5-Segment Context Window Breakdown**: Real-time token attribution across *Tool Calls & Results / Reasoning / System & Other / User Input / Assistant Output*, alongside active model, reasoning effort (`low` / `medium` / `high`), workspace `cwd`, and remaining headroom.
-- **5-Hour & Weekly Quota Pace Forecasting**: Toggle between *Remaining* and *Used* views with inline elapsed-time markers and linear depletion forecasts (projected end-of-window balance or early exhaustion countdown).
+- **5-Hour & Weekly Quota Pace + Multi-Account Switcher**: Toggle between *Remaining* and *Used* views with inline elapsed-time markers and linear depletion forecasts. Automatically reveals an account switcher when multiple hashed Codex accounts are present, plus optional **Low-Quota Alerts** (`10% / 20% / 30%`).
 - **Searchable Session Selector & Source Filtering**: Filter by **All / Desktop / CLI** or search by title, workspace directory, and model. Automatically extracts clean task titles for unindexed `codex exec` / CLI sessions by skipping injected system prompts.
 
 ### 2. Consumption Analytics (`Consumption`)
-- Filter by **Current 5h / Current Week / Today / 7d / 14d / 30d / All / Custom Date Range** combined with **All / Desktop / CLI / Subagent** sources.
-- Interactive token & cost trend charts, model breakdown donut, per-model summary table, workspace (`cwd`) leaderboard, and session rankings.
-- **Dedicated Guardian / `codex-auto-review` Observability**: Deduplicates background safety-review calls by `response_id` and reports them separately so normal session ledgers stay unpolluted.
-- One-click **CSV / JSON** export with built-in CSV formula-injection protection.
+- **52-Week Coding Activity Heatmap**: GitHub-style daily token activity heatmap with active-day count, current streak, peak day, and per-day hover breakdowns (automatically adapts to light/dark themes and your custom accent color).
+- **One-Click Share Card (SVG) & Ledger Export**: Generate a clean Apple-style SVG summary card for sharing on X / Reddit, or export **CSV / JSON** ledgers with built-in CSV formula-injection protection.
+- Filter by **Current 5h / Current Week / Today / 7d / 14d / 30d / All / Custom Date Range** combined with **All / Desktop / CLI / Subagent** sources, interactive trend/model charts, workspace & session rankings, and **Guardian / `codex-auto-review`** isolated deduplication.
 
 ### 3. Per-Turn & Step Drilldown (`Details`)
 - Switch between per-turn inspection and model-level aggregation.
@@ -66,9 +65,9 @@ Built to adapt seamlessly between the **Codex Desktop built-in right side panel 
 - Sortable turn table: expand any turn to inspect aggregated tool-call counts and individual underlying API `steps`.
 
 ### 4. Control Center (`Settings`)
-- **Appearance, Language & Behavior**: Built-in **English / 简体中文** UI (auto-detects browser locale or toggle in Settings), Dark / Light / System theme, custom accent color, font scale, default quota view, and visibility-aware auto-refresh (pauses polling in hidden tabs).
-- **Pricing & Currency**: Configurable currency (`USD` / `CNY`), exchange rate, built-in pricing catalog across OpenAI/Codex models (including long-context tiers), and per-model custom overrides.
-- **Scanner Diagnostics**: Incremental `(mtimeMs, size)` cache metrics (`<10ms` warm scans), forced full rescan, and graceful server shutdown.
+- **Appearance, Language & Alerts**: Built-in **English / 简体中文** UI (auto-detects browser locale or toggle in Settings), Dark / Light / System theme, custom accent color, font scale, default quota view, configurable **Low-Quota Alert** thresholds, and visibility-aware auto-refresh with `ETag` / `304 Not Modified` polling.
+- **Pricing & Currency**: Configurable currency (`USD` / `CNY`), exchange rate, built-in pricing catalog across OpenAI/Codex models (including long-context tiers), hot-reloaded `config.json` overrides, and per-model custom overrides persisted to `${CODEX_HOME}/usage-monitor/settings.json`.
+- **Scanner Diagnostics**: Byte-offset incremental tail parsing for actively appending `.jsonl` logs (`<10ms` warm scans), incremental parse counters, forced full rescan, and graceful server shutdown.
 
 ---
 
@@ -139,16 +138,25 @@ For a persistent companion window across chat switches on Windows:
 .\Start.ps1 -Stop
 ```
 
-### Cross-Platform CLI
+### Cross-Platform CLI & `statusline`
 
 ```bash
+# Launch & open dashboard (add --demo to try with built-in synthetic data, zero logs required)
+node bin/codex-usage-monitor.js
+node bin/codex-usage-monitor.js --demo
+node bin/codex-usage-monitor.js start --demo --port 48731
+
+# Single-line status for tmux / Starship / Codex CLI
+node bin/codex-usage-monitor.js statusline
+# -> Codex 5h 68.6% · 7d 57.2% · 147.8 tok/s · ctx 42.1% · $0.55
+
+# Rich bilingual CLI reports & JSON output
+node bin/codex-usage-monitor.js status [--demo] [--lang en|zh-CN] [--json]
+node bin/codex-usage-monitor.js summary --range 7d --source terminal [--json]
 node bin/codex-usage-monitor.js ensure
-node bin/codex-usage-monitor.js status --json
-node bin/codex-usage-monitor.js summary --range 7d --source terminal --json
 node bin/codex-usage-monitor.js open --compact
 node bin/codex-usage-monitor.js open --dock-right --top-most
 node bin/codex-usage-monitor.js stop
-node bin/codex-usage-monitor.js --help
 ```
 
 - Supported `--range`: `today | cycle5h | cycle7d | 7d | 14d | 30d | all`

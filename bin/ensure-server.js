@@ -30,14 +30,15 @@ function isRunning(port, timeout = 500) {
 }
 
 async function ensureServer({ port = Number(process.env.USAGE_PORT || 48731),
-  pluginRoot = path.resolve(__dirname, '..'), waitMs = 1200 } = {}) {
+  pluginRoot = path.resolve(__dirname, '..'), waitMs = 1200, demo = false } = {}) {
   const url = dashboardUrl(port)
   if (await isRunning(port)) return { ok: true, url, port, started: false }
 
   const root = path.resolve(pluginRoot)
+  const env = { ...process.env, USAGE_PORT: String(port) }
+  if (demo) env.CODEX_USAGE_MONITOR_DEMO = '1'
   const child = spawn(process.execPath, [path.join(root, 'server.js')], {
-    cwd: root, env: { ...process.env, USAGE_PORT: String(port) },
-    detached: true, windowsHide: true, stdio: 'ignore'
+    cwd: root, env, detached: true, windowsHide: true, stdio: 'ignore'
   })
   await once(child, 'spawn')
   child.unref()

@@ -7,7 +7,7 @@ const { createInterface } = require('node:readline')
 const { calculateCost } = require('./pricing')
 const { computeQuotaPace } = require('./quota-pace')
 
-const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
+const defaultCodexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
 const text = value => typeof value === 'string' && value ? value : null
 const count = n => Number.isSafeInteger(n) && n >= 0 ? n : 0
 const metric = n => Number.isFinite(n) && n >= 0 ? n : null
@@ -27,6 +27,54 @@ async function readRecords(file, visit) {
     try { record = JSON.parse(line) } catch { continue } // may be mid-append
     if (record && typeof record === 'object') visit(record)
   }
+}
+
+// Byte-offset incremental reader: reads only newly appended bytes and holds back
+// any incomplete trailing JSON line so the next scan resumes right before it.
+async function readAppendedRecords(file, startOffset, visit) {
+  const chunks = []
+  let readBytes = 0
+  await new Promise((resolve, reject) => {
+    const stream = fs.createReadStream(file, { start: startOffset, highWaterMark: 256 * 1024 })
+    stream.on('data', chunk => { chunks.push(chunk); readBytes += chunk.length })
+    stream.on('error', reject)
+    stream.on('end', resolve)
+  })
+  if (!readBytes) return startOffset
+  const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, readBytes)
+  let pos = 0
+  let consumed = 0
+  while (pos < buf.length) {
+    const nl = buf.indexOf(0x0a, pos)
+    const end = nl === -1 ? buf.length : nl
+    const sliceEnd = end > pos && buf[end - 1] === 0x0d ? end - 1 : end
+    const raw = buf.toString('utf8', pos, sliceEnd)
+    if (nl === -1) {
+      // Last chunk has no trailing newline: consume only if valid JSON (or empty whitespace),
+      // otherwise hold the offset so mid-append writes parse cleanly on the next scan.
+      if (!raw.trim()) {
+        consumed = buf.length
+      } else {
+        try {
+          const record = JSON.parse(raw)
+          if (record && typeof record === 'object') visit(record)
+          consumed = buf.length
+        } catch {
+          // Leave consumed at previous newline boundary.
+        }
+      }
+      break
+    }
+    if (raw.trim()) {
+      try {
+        const record = JSON.parse(raw)
+        if (record && typeof record === 'object') visit(record)
+      } catch { /* skip corrupt line */ }
+    }
+    pos = nl + 1
+    consumed = pos
+  }
+  return startOffset + consumed
 }
 
 function usage(raw = {}) {
@@ -102,12 +150,10 @@ function titleFromPrompt(content) {
   return chars.length > 36 ? chars.slice(0, 36).join('') + '…' : cleaned || null
 }
 
-// Keep the bounded fallback separate from public metadata. Only unindexed
-// sessions use it as their display name.
-async function parseFile(file, mtimeMs) {
+function createFileParser(initialMtimeMs) {
   const meta = { id: null, source: 'cli', accountTag: null, cwd: null, originator: null, cliVersion: null }
   const turns = new Map(), guardianEvents = [], responseIds = new Set(), active = new Set()
-  let current, quota, promptTitle, capacity = null, chars = {}, latest = new Date(mtimeMs).toISOString()
+  let current, quota, promptTitle, capacity = null, chars = {}, latest = new Date(initialMtimeMs).toISOString()
   let previous = usage(), model = 'unknown', effort = null, compacted = false
 
   function turn(id, at) {
@@ -155,8 +201,6 @@ async function parseFile(file, mtimeMs) {
       previous = total
     }
     if (!delta?.totalTokens) return // quota-only repeats of the last request
-    // Resumed threads can start with a copy of the previous file's cumulative
-    // snapshot. Keep the baseline, but don't bill it as a new legacy request.
     if (compacted && !current?.startedAt && !current?.exact.length && total && last && total.totalTokens > last.totalTokens) return
     const target = turn(p.turn_id, at)
     current ??= target
@@ -164,14 +208,13 @@ async function parseFile(file, mtimeMs) {
     target.updatedAt = at
   }
 
-  await readRecords(file, record => {
+  function visit(record) {
     const p = record.payload
     if (record.type === 'compacted') { chars = {}; compacted = true; return }
     if (!p || typeof p !== 'object') return
     const at = timestamp(record.timestamp) || timestamp(p.timestamp) || latest
     latest = at
     if (record.type === 'session_meta') {
-      // Subagents share session_id with the parent but have a distinct thread id.
       meta.id = text(p.id) || text(p.session_id)
       meta.cwd = text(p.cwd)
       meta.originator = text(p.originator)
@@ -236,19 +279,28 @@ async function parseFile(file, mtimeMs) {
           break
       }
     }
-  })
-  const records = []
-  for (const { exact, legacy, ...details } of turns.values()) {
-    const requests = exact.length ? exact : legacy
-    if (requests.length) records.push({ details, requests, exact: !!exact.length })
   }
-  const last = records.at(-1)?.requests.at(-1)
-  const lastInputTokens = last?.input ?? last?.usage.inputTokens ?? 0
-  const project = meta.cwd ? path.win32.basename(meta.cwd) : null
-  return { meta: { ...meta, project, model: last?.model ?? model, reasoningEffort: effort,
-    updatedAt: records.at(-1)?.details.updatedAt ?? latest, contextWindow: capacity, lastInputTokens,
-    contextBreakdown: breakdown(chars, lastInputTokens, capacity) },
-    promptTitle, unfinished: active.size > 0, records, quota, guardianEvents }
+
+  function snapshot(mtimeMs) {
+    const records = []
+    for (const { exact, legacy, ...details } of turns.values()) {
+      const requests = exact.length ? exact : legacy
+      if (requests.length) records.push({ details: { ...details, toolCalls: [...details.toolCalls] }, requests: [...requests], exact: !!exact.length })
+    }
+    const last = records.at(-1)?.requests.at(-1)
+    const lastInputTokens = last?.input ?? last?.usage.inputTokens ?? 0
+    const base = meta.cwd ? path.win32.basename(meta.cwd) : null
+    const project = base || meta.cwd || null
+    const updatedAt = records.at(-1)?.details.updatedAt ?? (latest || new Date(mtimeMs).toISOString())
+    return {
+      meta: { ...meta, project, model: last?.model ?? model, reasoningEffort: effort,
+        updatedAt, contextWindow: capacity, lastInputTokens,
+        contextBreakdown: breakdown(chars, lastInputTokens, capacity) },
+      promptTitle, unfinished: active.size > 0, records, quota, guardianEvents: [...guardianEvents]
+    }
+  }
+
+  return { visit, snapshot }
 }
 
 function summarize(parsed, overrides) {
@@ -306,12 +358,18 @@ function aggregateSafety(reviews) {
   return { totalCalls: events.length, ...totals, estCostUsd, events }
 }
 
-function createScanner(home = codexHome) {
+function createScanner(explicitHome) {
   const cache = new Map()
-  let index, pending
+  let index, pending, cachedHome
+  function resolveHome() {
+    const current = explicitHome || defaultCodexHome()
+    if (cachedHome && cachedHome !== current) clearCache()
+    cachedHome = current
+    return current
+  }
   function clearCache() { cache.clear(); index = null }
 
-  async function readIndex() {
+  async function readIndex(home) {
     const file = path.join(home, 'session_index.jsonl')
     const stat = fs.statSync(file, { throwIfNoEntry: false })
     if (!stat) return new Map()
@@ -327,23 +385,37 @@ function createScanner(home = codexHome) {
 
   async function scanFiles(overrides) {
     const start = performance.now()
+    const home = resolveHome()
     const priceKey = JSON.stringify(overrides)
-    const names = await readIndex().catch(() => new Map())
+    const names = await readIndex(home).catch(() => new Map())
     const files = new Set(), byId = new Map()
-    let skipped = 0, parsedFiles = 0
+    let skipped = 0, parsedFiles = 0, incrementalFiles = 0
     for (const root of ['sessions', 'archived_sessions']) {
       const cwd = path.join(home, root)
+      if (!fs.existsSync(cwd)) continue
       for (const name of fs.globSync('**/*.jsonl', { cwd })) files.add(path.join(cwd, name))
     }
     for (const file of cache.keys()) if (!files.has(file)) cache.delete(file)
     for (const file of files) {
       let entry = cache.get(file)
       try {
-        const { mtimeMs, size } = fs.statSync(file)
-        if (entry?.mtimeMs !== mtimeMs || entry.size !== size) {
-          entry = { mtimeMs, size, parsed: await parseFile(file, mtimeMs) }
+        const { mtimeMs, size, ino } = fs.statSync(file)
+        if (!entry || size < entry.size || ino !== entry.ino) {
+          const parser = createFileParser(mtimeMs)
+          const offset = await readAppendedRecords(file, 0, parser.visit)
+          entry = { mtimeMs, size, ino, offset, parser, parsed: parser.snapshot(mtimeMs), priceKey: null, summary: null }
           cache.set(file, entry)
           parsedFiles++
+        } else if (mtimeMs !== entry.mtimeMs || size > entry.size) {
+          if (size > entry.offset) {
+            entry.offset = await readAppendedRecords(file, entry.offset, entry.parser.visit)
+          }
+          entry.mtimeMs = mtimeMs
+          entry.size = size
+          entry.parsed = entry.parser.snapshot(mtimeMs)
+          entry.priceKey = null
+          parsedFiles++
+          incrementalFiles++
         }
       } catch (error) {
         if (!error.code) throw error
@@ -373,8 +445,11 @@ function createScanner(home = codexHome) {
       if (model === 'codex-auto-review' || name === 'Guardian review') {
         for (const event of requests) reviews.push({ sessionId: id, event })
       } else if (session.turns.length) {
-        const kind = source === 'exec' ? '命令行' : source === 'subagent' ? '子代理' : '会话'
-        sessions.push({ ...session, name: name || parsed.promptTitle || `${kind} ${id.slice(-8)}`,
+        const fallbackKind = source === 'exec' ? 'cli' : source === 'subagent' ? 'subagent' : 'session'
+        const unnamed = !name && !parsed.promptTitle
+        const fallbackLabel = fallbackKind === 'cli' ? '命令行' : fallbackKind === 'subagent' ? '子代理' : '会话'
+        sessions.push({ ...session, name: name || parsed.promptTitle || `${fallbackLabel} ${id.slice(-8)}`,
+          unnamed, fallbackKind,
           isActive: now - mtimeMs < (parsed.unfinished ? 180000 : 45000),
           quotaAt: quota?.quotaAt ?? null, plan: quota?.plan ?? null,
           limits: quota ? { primary: quota.primary, secondary: quota.secondary, credits: quota.credits } : null })
@@ -384,7 +459,7 @@ function createScanner(home = codexHome) {
     const list = [...accounts.values()].sort((a, b) => (Date.parse(b.quotaAt) || 0) - (Date.parse(a.quotaAt) || 0))
     const safety = aggregateSafety(reviews)
     return { now, codexHome: home, scanMs: round(performance.now() - start), skipped, totalFiles: files.size,
-      parsedFiles, sessions, safety, account: list[0]?.quotaAt ? list[0] : null, accounts: list.filter(a => a.accountTag) }
+      parsedFiles, incrementalFiles, sessions, safety, account: list[0]?.quotaAt ? list[0] : null, accounts: list.filter(a => a.accountTag) }
   }
 
   // Share concurrent refreshes; serialize rescans and price changes behind a running scan.

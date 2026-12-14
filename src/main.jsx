@@ -41,6 +41,12 @@ function App() {
     mq?.addEventListener?.('change', syncChrome)
     return () => mq?.removeEventListener?.('change', syncChrome)
   }, [lang, settings.accentColor, settings.fontScale, settings.theme])
+  useLayoutEffect(() => {
+    const threshold = settings.lowQuotaAlertPercent || 0
+    const pools = [overview?.account?.primary, overview?.account?.secondary]
+    const low = threshold > 0 ? pools.find(p => p?.remainingPercent != null && p.remainingPercent <= threshold) : null
+    document.title = low ? `⚠ ${Math.round(low.remainingPercent)}% · Codex Usage Monitor` : 'Codex Usage Monitor'
+  }, [overview?.account, settings.lowQuotaAlertPercent])
   function navigate(next) {
     setView(next)
     window.scrollTo(0, 0)

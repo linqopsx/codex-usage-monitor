@@ -4,14 +4,17 @@ import { Button } from '@lec-space/ui/plain-button'
 import { Input } from '@lec-space/ui/input'
 import { Callout } from '@lec-space/ui/callout'
 import { Empty } from '@lec-space/ui/empty'
+import { useColorScheme } from '@lec-space/ui/provider'
 import { toast } from '@lec-space/ui/toast'
 import { AreaChart } from '@lec-space/ui/charts/area'
 import { DonutChart } from '@lec-space/ui/charts/donut'
 import { Download, Folder, ListOrdered, ShieldCheck } from '@lec-space/icons/ui'
 import { Choices, Metric, ModelsTable, Panel } from '../components/Common'
+import { ActivityHeatmap } from '../components/ActivityHeatmap'
 import { fmtCurrency, fmtDate, fmtPercent, fmtTokens, getRangeBounds, hitRate } from '../utils/format'
 import { useI18n } from '../utils/i18n'
-import { summarize, summarizeGuardian } from '../../backend/consumption.mjs'
+import { buildShareCardSvg } from '../utils/shareCard'
+import { buildHeatmap, summarize, summarizeGuardian } from '../../backend/consumption.mjs'
 
 async function download(format, source, bounds, t) {
   try {
@@ -27,18 +30,37 @@ async function download(format, source, bounds, t) {
   } catch (err) { toast.error(t(`Export failed: ${err.message}`, `导出失败：${err.message}`)) }
 }
 
+function downloadShareCard(opts, t) {
+  try {
+    const svg = buildShareCardSvg(opts)
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = `codex-usage-card-${fmtDate(opts.bounds.to)}.svg`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    toast.success(t('Share card exported (SVG)', '分享卡片已导出 (SVG)'))
+  } catch (err) { toast.error(t(`Card export failed: ${err.message}`, `卡片导出失败：${err.message}`)) }
+}
+
 function Ranking({ items, inspect, money, amount }) {
   const { t } = useI18n()
   const sorted = [...items].sort((a, b) => amount(b) - amount(a))
   const Row = inspect ? 'button' : 'div'
   return <Panel title={inspect ? t('Top Sessions', '会话用量排行') : t('Top Workspaces', '项目工作区排行')} icon={inspect ? ListOrdered : Folder}>
     {!items.length && <Empty title={t('No usage data', '暂无用量')} size="sm" />}
-    <div className="ranking">{sorted.map((r, i) => <Row className="session-row" key={r.id}
-      onClick={inspect ? () => inspect(r.id) : undefined} title={inspect ? r.name : r.id}>
-      <small>{i + 1}</small><div className="grow"><b className="truncate">{r.name}</b>
-        <small className="truncate">{inspect ? t(`${r.calls} turns · ${r.project || 'Unknown workspace'}`, `${r.calls} 轮 · ${r.project || '未知项目'}`) : t(`${r.count} sessions · ${r.id}`, `${r.count} 个会话 · ${r.id}`)}</small></div>
-      <div className="amount">{fmtTokens(r.usage.totalTokens)}<small>{money(r.costUsd)}</small></div>
-    </Row>)}</div>
+    <div className="ranking">{sorted.map((r, i) => {
+      const title = r.unknownProject ? t('Unknown workspace', '未知项目') : r.name
+      const sub = inspect
+        ? t(`${r.calls} turns · ${r.project || 'Unknown workspace'}`, `${r.calls} 轮 · ${r.project || '未知项目'}`)
+        : t(`${r.count} sessions · ${r.unknownProject ? 'No workspace path' : r.id}`, `${r.count} 个会话 · ${r.unknownProject ? '无目录路径' : r.id}`)
+      return <Row className="session-row" key={r.id}
+        onClick={inspect ? () => inspect(r.id) : undefined} title={inspect ? title : (r.unknownProject ? title : r.id)}>
+        <small>{i + 1}</small><div className="grow"><b className="truncate">{title}</b>
+          <small className="truncate">{sub}</small></div>
+        <div className="amount">{fmtTokens(r.usage.totalTokens)}<small>{money(r.costUsd)}</small></div>
+      </Row>
+    })}</div>
   </Panel>
 }
 
@@ -57,7 +79,8 @@ function GuardianSafetyCard({ events, bounds, normal, money }) {
 }
 
 export function ConsumptionView({ overview, settings, inspect }) {
-  const { t } = useI18n()
+  const { t, isEn } = useI18n()
+  const dark = useColorScheme().resolvedColorScheme === 'dark'
   const ranges = {
     cycle5h: t('5h Cycle', '当前5h'), cycle7d: t('Weekly', '当前周'), today: t('Today', '今天'),
     '7d': t('7d', '7天'), '14d': t('14d', '14天'), '30d': t('30d', '30天'), all: t('All', '全部'), custom: t('Custom', '自定义')
@@ -71,6 +94,7 @@ export function ConsumptionView({ overview, settings, inspect }) {
   const bounds = useMemo(() => getRangeBounds(range, overview.account, start, end, overview.now), [range, overview, start, end])
   const hourly = range === 'today' || range === 'cycle5h'
   const data = useMemo(() => bounds && summarize(overview.sessions, bounds, source, hourly), [overview, bounds, source, hourly])
+  const heatmap = useMemo(() => buildHeatmap(overview.sessions, overview.now, 52, source), [overview.sessions, overview.now, source])
   const normal = useMemo(() => {
     if (!bounds) return 0
     if (source === 'all') return data.total.usage.totalTokens
@@ -84,7 +108,6 @@ export function ConsumptionView({ overview, settings, inspect }) {
   const format = metric === 'tokens' ? fmtTokens : money
   const u = data?.total.usage
   const label = metric === 'tokens' ? 'Tokens' : t('Cost', '费用')
-  // Remount when the SVG arc topology changes: interpolating large-arc flags creates invalid paths.
   const slices = data?.models.map(m => ({ key: m.model, label: m.model, value: amount(m) }))
   const shape = slices?.map(s => `${s.key}:${s.value > amount(data.total) / 2}`).join('|')
   return <div className="dashboard">
@@ -97,8 +120,14 @@ export function ConsumptionView({ overview, settings, inspect }) {
       <Group justify="between" gap={6}>
         <Group gap={6}><Choices label={t('Source', '来源')} items={sources} value={source} onChange={setSource} />
           <Choices label={t('Chart metric', '图表指标')} items={{ tokens: 'Tokens', cost: t('Cost', '费用') }} value={metric} onChange={setMetric} /></Group>
-        <Group>{['csv', 'json'].map(f => <Button key={f} size="sm" disabled={!bounds} icon={<Download size={14} />}
-          onClick={() => download(f, source, bounds, t)}>{t(`Export ${f.toUpperCase()}`, `导出 ${f.toUpperCase()}`)}</Button>)}</Group>
+        <Group gap={4}>
+          <Button size="sm" variant="secondary" disabled={!bounds || !data} icon={<Download size={14} />}
+            onClick={() => downloadShareCard({ data, rangeLabel: ranges[range], sourceLabel: sources[source], bounds, settings, dark, isEn }, t)}>
+            {t('Share Card', '分享卡片')}
+          </Button>
+          {['csv', 'json'].map(f => <Button key={f} size="sm" disabled={!bounds} icon={<Download size={14} />}
+            onClick={() => download(f, source, bounds, t)}>{f.toUpperCase()}</Button>)}
+        </Group>
       </Group>
     </Stack></Panel>
     {!bounds ? <Callout className="full" tone="warning">{range === 'custom' ? t('Please choose a valid date range.', '请选择有效的起止日期。') : t('No active quota window snapshot available. Choose another range.', '暂无有效周期快照，请选择其他时段。')}</Callout> : <>
@@ -115,12 +144,13 @@ export function ConsumptionView({ overview, settings, inspect }) {
           </Metric>
         </div>
       </Panel>
+      <ActivityHeatmap heatmap={heatmap} settings={settings} />
       <Panel title={t('Usage Trend', '消耗趋势')} action={<small>{hourly ? t('Hourly', '按小时') : t('Daily', '按天')} · {label}</small>}>
         {data.trend.length ? <AreaChart ariaLabel={t(`${label} trend`, `${label}消耗趋势`)} height={180} xKey="label" series={[{ key: 'value', label, color: 'var(--lg-brand)' }]}
-          data={data.trend.map(item => ({ label: item.label, value: amount(item) }))} valueFormatter={format} tickFormatter={format} /> : <Empty title={t('No usage data', '暂无用量')} />}
+          data={data.trend.map(item => ({ label: item.label, value: amount(item) }))} showDataTableToggle={false} valueFormatter={format} tickFormatter={format} /> : <Empty title={t('No usage data', '暂无用量')} />}
       </Panel>
       <Panel title={t('Model Share', '模型占比')}>{amount(data.total) > 0 ? <DonutChart key={shape} ariaLabel={t(`${label} by model`, `各模型${label}占比`)} height={180} centerLabel={label}
-        data={slices} showLegend
+        data={slices} showLegend showDataTableToggle={false}
         centerValueFormatter={format} valueFormatter={format} /> : <Empty title={t('No usage data', '暂无用量')} />}</Panel>
       <Panel title={t('Model Summary', '模型汇总')} className="full"><ModelsTable models={data.models} settings={settings} /></Panel>
       <Ranking items={data.projects} {...{ money, amount }} /><Ranking items={data.sessions} {...{ money, amount, inspect }} />

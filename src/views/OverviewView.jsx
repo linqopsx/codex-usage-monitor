@@ -8,7 +8,13 @@ import { Panel, Choices, Hint } from '../components/Common'
 import { fmtTokens, fmtPercent, fmtCurrency, fmtDateTime, fmtTime, fmtSec, fmtTps } from '../utils/format'
 import { useI18n } from '../utils/i18n'
 
-function Pool({ label, pool, mode }) {
+function displaySessionName(s, t) {
+  if (!s?.unnamed) return s?.name || ''
+  const kind = s.fallbackKind === 'cli' ? t('CLI', '命令行') : s.fallbackKind === 'subagent' ? t('Subagent', '子代理') : t('Session', '会话')
+  return `${kind} ${s.id.slice(-8)}`
+}
+
+function Pool({ label, pool, mode, alertPercent }) {
   const { t, countdown, paceSummary } = useI18n()
   const pace = {
     safe: [t('Healthy', '节奏健康'), 'success'],
@@ -18,7 +24,9 @@ function Pool({ label, pool, mode }) {
     early: [t('Warming up', '样本积累中'), 'brand'],
     expired: [t('Pending', '待更新'), 'neutral']
   }
-  const [status, tone] = pace[pool?.status] || pace.expired
+  const [status, baseTone] = pace[pool?.status] || pace.expired
+  const isLow = alertPercent > 0 && pool?.remainingPercent != null && pool.remainingPercent <= alertPercent
+  const tone = isLow && baseTone === 'success' ? 'warning' : baseTone
   const isRem = mode === 'remaining'
   const value = isRem ? pool?.remainingPercent : pool?.usedPercent
   const markerPos = pool?.elapsedPercent == null ? null : (isRem ? Math.max(0, Math.round((100 - pool.elapsedPercent) * 10) / 10) : pool.elapsedPercent)
@@ -27,7 +35,7 @@ function Pool({ label, pool, mode }) {
   const tip = [summary, markerTip, pool?.resetsAtMs && t(`Resets ${fmtDateTime(pool.resetsAtMs)}`, `重置 ${fmtDateTime(pool.resetsAtMs)}`)].filter(Boolean).join(' · ')
   return <Hint className={'pool ' + tone} text={tip}>
     <span className="inline pool-line">
-      <b>{label}</b><Tag tone={tone} size="sm">{status}</Tag>
+      <b>{label}</b><Tag tone={tone} size="sm">{isLow ? t('Low', '偏低') : status}</Tag>
       <span className="truncate countdown">{countdown(pool?.remainingMs)} ·</span>
       <strong>{isRem ? t('Left', '剩余') : t('Used', '已用')} {fmtPercent(value)}</strong>
     </span>
@@ -39,15 +47,24 @@ function Pool({ label, pool, mode }) {
   </Hint>
 }
 
-function QuotaPoolsCard({ account, settings, updateSettings }) {
+function QuotaPoolsCard({ account, accounts, selectedAccount, setSelectedAccount, settings, updateSettings }) {
   const { t } = useI18n()
   const credits = account?.credits
   const plan = account?.plan && <Tag size="sm" tone="brand">{account.plan.toUpperCase()}</Tag>
+  const multi = accounts?.length > 1
   return <Panel title={<>{t('Quota Pools', '可用额度')}{plan}</>} icon={Clock3} action={<Choices label={t('Quota display', '额度展示')}
     items={{ remaining: t('Left', '剩余'), used: t('Used', '已用') }}
     value={settings.quotaDisplayMode} onChange={quotaDisplayMode => updateSettings({ quotaDisplayMode })} />}>
-    <Pool label="5h" pool={account?.primary} mode={settings.quotaDisplayMode} />
-    <Pool label={t('Weekly', '每周')} pool={account?.secondary} mode={settings.quotaDisplayMode} />
+    {multi && <div className="inline account-pills" role="group" aria-label={t('Switch account', '切换账号')}>
+      {accounts.map(acc => {
+        const active = acc.accountTag === account?.accountTag
+        const tag = `${(acc.plan || 'acc').toUpperCase()} · ${acc.accountTag.slice(0, 6)}`
+        return <Tag key={acc.accountTag} size="sm" selected={active} tone={active ? 'brand' : 'neutral'}
+          onPress={() => setSelectedAccount(acc.accountTag)}>{tag}</Tag>
+      })}
+    </div>}
+    <Pool label="5h" pool={account?.primary} mode={settings.quotaDisplayMode} alertPercent={settings.lowQuotaAlertPercent} />
+    <Pool label={t('Weekly', '每周')} pool={account?.secondary} mode={settings.quotaDisplayMode} alertPercent={settings.lowQuotaAlertPercent} />
     <Group justify="between" className="foot"><small>{settings.quotaDisplayMode === 'remaining' ? t('│ Time-left marker', '│ 周期余时刻度') : t('│ Elapsed-time marker', '│ 周期已过刻度')}</small>
       <Hint text={[fmtDateTime(account?.quotaAt), account?.accountTag, credits && `Credits: ${credits.unlimited ? t('Unlimited', '不限') : credits.balance ?? (credits.hasCredits ? t('Available', '可用') : t('None', '无'))}`].filter(Boolean).join(' · ')}>
         <small>{t('Snapshot', '快照')} {fmtTime(account?.quotaAt)}</small>
@@ -76,13 +93,13 @@ function LiveMetricsCard({ s, settings }) {
     <div className="live">
       <LiveMetric label={t('Throughput', '输出速度')} value={fmtTps(speed)} unit="tok/s"
         detail={t(`Avg ${fmtTps(s.avgTps)} TPS · Valid ${s.validSpeedTurns}/${turns.length} turns`, `均值 ${fmtTps(s.avgTps)} TPS · 有效 ${s.validSpeedTurns}/${turns.length} 轮`)}>
-        {speed == null ? speedStatus(latest.speedStatus) : t(`Avg ${fmtTps(s.avgTps)}`, `均 ${fmtTps(s.avgTps)}`)}</LiveMetric>
+        {speed == null ? speedStatus(latest?.speedStatus) : t(`Avg ${fmtTps(s.avgTps)}`, `均 ${fmtTps(s.avgTps)}`)}</LiveMetric>
       <LiveMetric label={t('TTFT', '首字延迟')} value={fmtSec(completed?.ttftMs)}
         detail={t(`Avg TTFT ${fmtSec(s.avgTtftMs)}`, `均值 TTFT ${fmtSec(s.avgTtftMs)}`)}>{t(`Avg ${fmtSec(s.avgTtftMs)}`, `均 ${fmtSec(s.avgTtftMs)}`)}</LiveMetric>
       <LiveMetric label={t('Cache Hit', '缓存命中')} value={fmtPercent(usage.cacheHitPercent)}
         detail={t(`In ${exact(usage.inputTokens)} · Out ${exact(usage.outputTokens)} · Saved ${money(s.savedUsd)}`, `入 ${exact(usage.inputTokens)} · 出 ${exact(usage.outputTokens)} · 节省 ${money(s.savedUsd)}`)}>
         {t(`Saved ${money(s.savedUsd)}`, `省 ${money(s.savedUsd)}`)}</LiveMetric>
-      <LiveMetric label={t('Turn Cost', '本轮费用')} value={money(latest.costUsd)}
+      <LiveMetric label={t('Turn Cost', '本轮费用')} value={money(latest?.costUsd)}
         detail={t(`Session total ${money(s.costUsd)}`, `会话累计费用 ${money(s.costUsd)}`)}>{t(`Total ${money(s.costUsd)}`, `累 ${money(s.costUsd)}`)}</LiveMetric>
     </div>
   </Panel>
@@ -152,28 +169,34 @@ function RecentSessionsCard({ sessions, settings, inspect, current }) {
   const rows = [...sessions.filter(s => s.isActive), ...sessions.filter(s => !s.isActive).slice(0, 8)]
   return <Panel title={t('Active & Recent Sessions', '活跃与最近会话')} icon={ListOrdered} className="recent"
     action={<small>{t(`${sessions.length} sessions`, `${sessions.length} 个会话`)}</small>}>
-    {rows.map(s => <button className="session-row" key={s.id} aria-current={s.id === current} onClick={() => inspect(s.id)}>
-      <div className="grow">
-        <div className="inline">{s.isActive && <i className="dot" title={t('Active', '运行中')} />}
-          <b className="truncate" title={s.name}>{s.name}</b><Tag size="sm">{source(s.source)}</Tag></div>
-        <small className="truncate">{[s.project, s.model, fmtDateTime(s.updatedAt)].filter(Boolean).join(' · ')}</small>
-      </div>
-      <div className="amount">{fmtTokens(s.usage.totalTokens)}<small>{fmtCurrency(s.costUsd, settings)}</small></div><ChevronRight size={15} />
-    </button>)}
+    {rows.map(s => {
+      const title = displaySessionName(s, t)
+      return <button className="session-row" key={s.id} aria-current={s.id === current} onClick={() => inspect(s.id)}>
+        <div className="grow">
+          <div className="inline">{s.isActive && <i className="dot" title={t('Active', '运行中')} />}
+            <b className="truncate" title={title}>{title}</b><Tag size="sm">{source(s.source)}</Tag></div>
+          <small className="truncate">{[s.project, s.model, fmtDateTime(s.updatedAt)].filter(Boolean).join(' · ')}</small>
+        </div>
+        <div className="amount">{fmtTokens(s.usage.totalTokens)}<small>{fmtCurrency(s.costUsd, settings)}</small></div><ChevronRight size={15} />
+      </button>
+    })}
   </Panel>
 }
 
-export function OverviewView({ overview, settings, updateSettings, session, inspect }) {
+export function OverviewView({ overview, settings, updateSettings, session, inspect, selectedAccount, setSelectedAccount }) {
   const { t } = useI18n()
-  const account = overview.accounts.find(a => a.accountTag === session?.accountTag) || overview.account
+  const accounts = overview.accounts || []
+  const account = accounts.find(a => a.accountTag === selectedAccount)
+    || accounts.find(a => a.accountTag === session?.accountTag)
+    || overview.account
   return <div className="dashboard">
     {session && <LiveMetricsCard s={session} settings={settings} />}
     {session && <ContextWindowCard s={session} />}
-    <QuotaPoolsCard {...{ account, settings, updateSettings }} />
+    <QuotaPoolsCard {...{ account, accounts, selectedAccount, setSelectedAccount, settings, updateSettings }} />
     {session ? <>
       <SessionBreakdownCard s={session} />
       <RecentSessionsCard sessions={overview.sessions} current={session.id} {...{ settings, inspect }} />
     </> : <Panel><Empty title={t('No Codex sessions found', '暂无 Codex 会话')}
-      description={t('Start a Codex session or inspect the log path in Settings.', '发起一次 Codex 对话，或在控制中心检查日志目录。')} /></Panel>}
+      description={t('Start a Codex session, check the log path in Settings, or launch with --demo.', '发起一次 Codex 对话、在控制中心检查日志目录，或使用 --demo 启动演示模式。')} /></Panel>}
   </div>
 }

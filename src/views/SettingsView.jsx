@@ -16,9 +16,10 @@ const numberFormat = { maximumFractionDigits: 6, useGrouping: false }
 function Appearance({ settings, updateSettings, paused, setPaused }) {
   const { t } = useI18n()
   const [color, setColor] = useState(settings.accentColor)
+  const numericKeys = new Set(['refreshInterval', 'lowQuotaAlertPercent'])
   const row = (label, key, items) => <FormRow className="setting" label={label}>
-    <Choices label={label} items={items} value={String(settings[key])}
-      onChange={v => updateSettings({ [key]: key === 'refreshInterval' ? Number(v) : v })} />
+    <Choices label={label} items={items} value={String(settings[key] ?? 0)}
+      onChange={v => updateSettings({ [key]: numericKeys.has(key) ? Number(v) : v })} />
   </FormRow>
   return <div className="dashboard">
     <GroupBox title={t('Display & Refresh', '显示与刷新')}>
@@ -26,6 +27,7 @@ function Appearance({ settings, updateSettings, paused, setPaused }) {
       {row(t('Theme', '外观主题'), 'theme', { dark: t('Dark', '深色'), light: t('Light', '浅色'), system: t('System', '跟随系统') })}
       {row(t('Font Size', '界面字号'), 'fontScale', { sm: t('Compact', '紧凑'), md: t('Default', '标准'), lg: t('Large', '大') })}
       {row(t('Quota Display', '额度展示偏好'), 'quotaDisplayMode', { remaining: t('Remaining', '优先显示剩余'), used: t('Used', '优先显示已用') })}
+      {row(t('Low-Quota Alert', '低配额预警阈值'), 'lowQuotaAlertPercent', { 0: t('Off', '关闭'), 10: '10%', 20: '20%', 30: '30%' })}
       <FormRow className="setting" label={t('Auto Refresh', '自动刷新')}>
         <Switch size="sm" aria-label={t('Auto Refresh', '自动刷新')} checked={!paused} onCheckedChange={on => setPaused(!on)} />
       </FormRow>
@@ -115,6 +117,7 @@ function Service({ overview: o, rescan, shutdown }) {
     [t('Valid Sessions', '有效会话数')]: o.sessions.length,
     [t('Safety Review Calls', '安全审查记录数')]: o.safety.totalCalls,
     [t('Last Scan Latency', '上次扫描耗时')]: `${o.scanMs} ms`,
+    [t('Incremental Tail Parses', '增量尾部解析次数')]: o.incrementalFiles ?? 0,
     [t('Skipped Files', '跳过文件数')]: o.skipped,
     [t('Server Uptime', '服务运行时长')]: duration(o.uptimeSec * 1000)
   }

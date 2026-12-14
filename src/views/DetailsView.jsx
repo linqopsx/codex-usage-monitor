@@ -99,7 +99,7 @@ export function DetailsView({ detail, session, settings, refresh }) {
     {mode === 'models' ? <Panel title={t('Model Summary', '模型总汇总')}><ModelsTable details models={models.filter(matches)} settings={settings} /></Panel> : <>
       <Panel title={t('Session Trend', '会话走势')} action={<Choices label={t('Trend metric', '走势指标')} value={metric} items={metrics} onChange={setMetric} />}>
         {chart.length ? <LineChart xKey="name" data={chart} height={170} ariaLabel={t(`${metrics[metric]} trend`, `${metrics[metric]}走势`)}
-          series={[{ key: 'value', label: metrics[metric], color: 'var(--lg-brand)' }]} tickFormatter={format} valueFormatter={format} /> :
+          series={[{ key: 'value', label: metrics[metric], color: 'var(--lg-brand)' }]} showDataTableToggle={false} tickFormatter={format} valueFormatter={format} /> :
           <Empty title={t('No valid records', '暂无有效记录')} size="sm" />}
       </Panel>
       <Panel title={t('Turn Details', '调用明细')} action={<small>{t('Click any row to inspect tools & API steps', '点击一行查看工具和 API 请求')}</small>}>

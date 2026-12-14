@@ -2,9 +2,11 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const http = require('node:http')
+const { createHash } = require('node:crypto')
 const { createScanner } = require('./backend/session-parser')
 const { getPricingCatalog } = require('./backend/pricing')
 const { createSettingsStore } = require('./backend/settings-store')
+const { createDemoScanner } = require('./backend/demo-fixture')
 
 const host = '127.0.0.1'
 const assets = new Map([
@@ -26,9 +28,9 @@ const setupPage = `<!doctype html><html lang="en"><meta charset="utf-8">
 <p>Once built, <a href="/">reload the dashboard</a>.</p>
 <p class="zh">本地服务已启动，请先在源码目录运行上方构建命令，完成后刷新页面。</p></html>`
 
-function json(res, value, status = 200) {
+function json(res, value, status = 200, extraHeaders = {}) {
   const body = JSON.stringify(value)
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(body)
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...extraHeaders }).end(body)
 }
 
 async function readSettings(req) {
@@ -46,16 +48,38 @@ async function readSettings(req) {
   return null
 }
 
-function overview(result, settings) {
+function overview(result, settings, { includeRows = false, demo = false } = {}) {
   const sessions = result.sessions.map(({ steps, turns, ...s }) => ({ ...s,
     turns: turns.map(({ toolCalls, ...turn }) => turn) }))
-  // Retain compact rows for /data clients.
-  const rows = sessions.map(s => ({ id: s.id, name: s.name, at: s.updatedAt, model: s.model,
-    source: s.source, cap: s.contextWindow, input: s.lastInputTokens, usage: s.usage,
-    limits: s.limits, plan: s.plan, quotaAt: s.quotaAt,
-    turns: s.turns.map(t => ({ at: t.updatedAt, model: t.model, u: t.usage, ms: t.durationMs, ttft: t.ttftMs })) }))
-  return { ...result, sessions, rows, uptimeSec: Math.floor(process.uptime()), settings,
+  const payload = { ...result, sessions, demo, uptimeSec: Math.floor(process.uptime()), settings,
     pricingCatalog: getPricingCatalog(settings.pricingOverrides) }
+  if (includeRows) {
+    // Retain compact rows only for legacy /data clients.
+    payload.rows = sessions.map(s => ({ id: s.id, name: s.name, at: s.updatedAt, model: s.model,
+      source: s.source, cap: s.contextWindow, input: s.lastInputTokens, usage: s.usage,
+      limits: s.limits, plan: s.plan, quotaAt: s.quotaAt,
+      turns: s.turns.map(t => ({ at: t.updatedAt, model: t.model, u: t.usage, ms: t.durationMs, ttft: t.ttftMs })) }))
+  }
+  return payload
+}
+
+function computeOverviewEtag(result, settings, demo) {
+  const top = result.sessions[0]
+  const fingerprint = [
+    demo ? 'demo' : 'live',
+    result.totalFiles,
+    result.sessions.length,
+    top?.id || '',
+    top?.updatedAt || '',
+    top?.usage?.totalTokens || 0,
+    result.safety.totalCalls,
+    result.safety.totalTokens,
+    result.account?.quotaAt || '',
+    result.accounts.length,
+    Math.floor(result.now / 15000),
+    JSON.stringify(settings)
+  ].join('|')
+  return 'W/"' + createHash('sha1').update(fingerprint).digest('base64url').slice(0, 18) + '"'
 }
 
 const columns = ['sessionId', 'name', 'project', 'source', 'turnId', 'updatedAt', 'model', 'inputTokens',
@@ -100,7 +124,9 @@ function exportUsage(res, result, params) {
   res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8' }).end(lines.join('\r\n') + '\r\n')
 }
 
-function createServer({ scanner = createScanner(), store = createSettingsStore() } = {}) {
+function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
+  scanner = demo ? createDemoScanner() : createScanner(),
+  store = createSettingsStore() } = {}) {
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
@@ -152,17 +178,25 @@ function createServer({ scanner = createScanner(), store = createSettingsStore()
         const [file, type] = assets.get(route)
         let body = await fs.promises.readFile(path.join(__dirname, file))
         if (route === '/') {
-          const isDark = settings.theme === 'dark'
-          const color = isDark ? '#0b0c0e' : '#ffffff'
+          const themeAttr = settings.theme === 'system' ? 'data-theme="system"' : `data-theme="${settings.theme === 'dark' ? 'dark' : 'light'}"`
+          const color = settings.theme === 'dark' ? '#0b0c0e' : '#ffffff'
           body = body.toString('utf8')
-            .replace(/data-theme="(?:dark|light)"/, `data-theme="${isDark ? 'dark' : 'light'}"`)
+            .replace(/data-theme="(?:dark|light|system)"/, themeAttr)
             .replace(/(<meta name="theme-color" content=")[^"]*(">)/, `$1${color}$2`)
         }
         return res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }).end(body)
       }
       if (route === '/api/settings') return json(res, settings)
-      if (route === '/api/overview' || route === '/data') {
-        return json(res, overview(await scanner.scan(settings.pricingOverrides), settings))
+      if (route === '/api/overview') {
+        const result = await scanner.scan(settings.pricingOverrides)
+        const etag = computeOverviewEtag(result, settings, demo)
+        if (headers['if-none-match'] === etag) {
+          return res.writeHead(304, { ETag: etag }).end()
+        }
+        return json(res, overview(result, settings, { includeRows: false, demo }), 200, { ETag: etag })
+      }
+      if (route === '/data') {
+        return json(res, overview(await scanner.scan(settings.pricingOverrides), settings, { includeRows: true, demo }))
       }
       if (route === '/api/export') return exportUsage(res, await scanner.scan(settings.pricingOverrides), url.searchParams)
       if (route.startsWith('/api/session/')) {
@@ -181,5 +215,9 @@ function createServer({ scanner = createScanner(), store = createSettingsStore()
   return server
 }
 
-if (require.main === module) createServer().listen(Number(process.env.USAGE_PORT || 48731), host)
+if (require.main === module) {
+  const demo = process.argv.includes('--demo') || process.env.CODEX_USAGE_MONITOR_DEMO === '1'
+  const port = Number(process.env.USAGE_PORT || 48731)
+  createServer({ demo }).listen(port, host)
+}
 module.exports = { createServer }

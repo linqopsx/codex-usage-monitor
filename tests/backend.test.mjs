@@ -4,10 +4,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { calculateCost, getPricingCatalog } from '../backend/pricing.js'
+import { execFileSync } from 'node:child_process'
+import { calculateCost, getPricingCatalog, resolveModelInfo } from '../backend/pricing.js'
 import { computeQuotaPace } from '../backend/quota-pace.js'
 import { createScanner } from '../backend/session-parser.js'
-import { createSettingsStore } from '../backend/settings-store.js'
+import { createSettingsStore, defaultSettingsPath } from '../backend/settings-store.js'
+import { createDemoScanner } from '../backend/demo-fixture.js'
+import { buildHeatmap } from '../backend/consumption.mjs'
 import { createServer } from '../server.js'
 
 const astra = 'gpt-6.3-astra'
@@ -236,4 +239,97 @@ test('local Codex logs and loopback HTTP endpoints', async t => {
   assert.deepEqual(await post('/api/shutdown'), { ok: true })
   await closed
   assert.equal(server.listening, false)
+})
+
+test('byte-offset incremental append parser handles mid-write partial lines and matches full scan', async t => {
+  const home = tempDir(t)
+  fs.mkdirSync(path.join(home, 'sessions'))
+  const file = path.join(home, 'sessions', 'live.jsonl')
+  const now = Date.now()
+  const line = (offsetMs, type, payload) => JSON.stringify({ timestamp: new Date(now + offsetMs).toISOString(), type, payload })
+  const initial = [
+    line(-30000, 'session_meta', { id: 'live-1', cwd: '/repo/app', source: 'vscode' }),
+    line(-29000, 'turn_context', { turn_id: 't1', model: 'gpt-5.4', effort: 'high' }),
+    line(-25000, 'token_usage_record', { turn_id: 't1', response_id: 'r1', usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 100 } })
+  ].join('\n') + '\n'
+  fs.writeFileSync(file, initial)
+
+  const scanner = createScanner(home)
+  const first = await scanner.scan()
+  assert.equal(first.incrementalFiles, 0)
+  assert.equal(first.sessions[0].usage.totalTokens, 1100)
+
+  // Append an incomplete JSON line (simulating mid-write flush)
+  const turn2Line = line(-5000, 'token_usage_record', { turn_id: 't2', response_id: 'r2', usage: { input_tokens: 2000, cached_input_tokens: 1000, output_tokens: 250 } }) + '\n'
+  const half = Math.floor(turn2Line.length / 2)
+  fs.appendFileSync(file, turn2Line.slice(0, half))
+  const mid = await scanner.scan()
+  assert.equal(mid.incrementalFiles, 1)
+  assert.equal(mid.sessions[0].usage.totalTokens, 1100)
+
+  // Finish writing the remainder of the line
+  fs.appendFileSync(file, turn2Line.slice(half))
+  const second = await scanner.scan()
+  assert.equal(second.incrementalFiles, 1)
+  assert.equal(second.sessions[0].usage.totalTokens, 3350)
+
+  // Verify incremental state exactly matches a fresh full scan
+  const full = await createScanner(home).scan()
+  assert.equal(second.sessions[0].usage.totalTokens, full.sessions[0].usage.totalTokens)
+  assert.equal(second.sessions[0].turns.length, full.sessions[0].turns.length)
+})
+
+test('ETag 304 caching on /api/overview, slim payload, demo mode, heatmap, and statusline CLI', async t => {
+  const dir = tempDir(t)
+  const store = createSettingsStore(path.join(dir, 'settings.json'))
+  const server = createServer({ demo: true, store })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const base = `http://127.0.0.1:${server.address().port}`
+
+  const res1 = await fetch(base + '/api/overview')
+  assert.equal(res1.status, 200)
+  const etag = res1.headers.get('etag')
+  assert.ok(etag)
+  const body = await res1.json()
+  assert.equal(body.demo, true)
+  assert.equal('rows' in body, false)
+  assert.ok(body.accounts.length >= 2)
+
+  // Second request with same ETag returns 304 Not Modified
+  const res304 = await fetch(base + '/api/overview', { headers: { 'If-None-Match': etag } })
+  assert.equal(res304.status, 304)
+
+  // Updating settings invalidates ETag
+  const saved = await (await fetch(base + '/api/settings', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lowQuotaAlertPercent: 20 })
+  })).json()
+  assert.equal(saved.lowQuotaAlertPercent, 20)
+  const res2 = await fetch(base + '/api/overview', { headers: { 'If-None-Match': etag } })
+  assert.equal(res2.status, 200)
+
+  // Heatmap computes active days, streak, and 0..4 levels
+  const demoData = await createDemoScanner().scan()
+  const hm = buildHeatmap(demoData.sessions, demoData.now, 13, 'all')
+  assert.ok(hm.days.length >= 85 && hm.days.length <= 91)
+  assert.ok(hm.activeDays >= 30)
+  assert.ok(hm.days.every(d => d.level >= 0 && d.level <= 4))
+
+  // CLI statusline --demo --plain produces crisp single-line output
+  const out = execFileSync(process.execPath, [path.resolve(import.meta.dirname, '..', 'bin/codex-usage-monitor.js'), 'statusline', '--demo', '--plain', '--lang', 'en'], { encoding: 'utf8' }).trim()
+  assert.match(out, /^Codex 5h \d+(\.\d+)?% · 7d \d+(\.\d+)?%/)
+  assert.ok(!out.includes('\n'))
+
+  // defaultSettingsPath uses CODEX_HOME/usage-monitor/settings.json and pricing hot-reloads config.json
+  const prevHome = process.env.CODEX_HOME
+  process.env.CODEX_HOME = dir
+  t.after(() => { if (prevHome == null) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prevHome })
+  assert.equal(defaultSettingsPath(), path.join(dir, 'usage-monitor', 'settings.json'))
+  fs.mkdirSync(path.join(dir, 'usage-monitor'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'usage-monitor', 'config.json'), JSON.stringify({ 'custom-hot-model': { input: 3, cachedInput: 0.3, output: 12 } }))
+  const hot = resolveModelInfo('custom-hot-model')
+  assert.equal(hot.source, 'config')
+  assert.equal(hot.short.input, 3)
 })

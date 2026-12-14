@@ -1,12 +1,22 @@
 'use strict'
 const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { cleanOverrides } = require('./pricing')
 
 const defaults = {
   locale: 'auto', theme: 'dark', accentColor: '#3b96ff', fontScale: 'md', currency: 'CNY', exchangeRate: 7.25,
-  refreshInterval: 5, quotaDisplayMode: 'remaining', autoOpenDocked: false, pricingOverrides: {}
+  refreshInterval: 5, quotaDisplayMode: 'remaining', autoOpenDocked: false, lowQuotaAlertPercent: 0, pricingOverrides: {}
+}
+
+function defaultSettingsPath() {
+  const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
+  return path.join(home, 'usage-monitor', 'settings.json')
+}
+
+function legacySettingsPath() {
+  return path.join(__dirname, '..', 'data', 'settings.json')
 }
 
 function validate(value, previous = defaults) {
@@ -24,31 +34,46 @@ function validate(value, previous = defaults) {
     refreshInterval: Math.round(clamp('refreshInterval', 1, 3600)),
     quotaDisplayMode: choice('quotaDisplayMode', ['remaining', 'used']),
     autoOpenDocked: choice('autoOpenDocked', [true, false]),
+    lowQuotaAlertPercent: Math.round(clamp('lowQuotaAlertPercent', 0, 50)),
     pricingOverrides: value.pricingOverrides && typeof value.pricingOverrides === 'object' && !Array.isArray(value.pricingOverrides)
       ? cleanOverrides(value.pricingOverrides) : previous.pricingOverrides
   }
 }
 
-function createSettingsStore(file = path.join(__dirname, '..', 'data', 'settings.json')) {
-  let current = defaults
+function readJson(file) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'))
-    if (data && typeof data === 'object') current = validate(data)
+    return data && typeof data === 'object' ? data : null
   } catch (err) {
     if (err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err
+    return null
   }
+}
+
+function createSettingsStore(file) {
+  const explicit = typeof file === 'string' && file.length > 0
+  const target = explicit ? file : defaultSettingsPath()
+  let current = defaults
+  const primary = readJson(target)
+  if (primary) {
+    current = validate(primary)
+  } else if (!explicit) {
+    const legacy = readJson(legacySettingsPath())
+    if (legacy) current = validate(legacy)
+  }
+
   function save(patch) {
     const next = validate(patch, current)
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    const temp = `${file}.${randomUUID()}.tmp`
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    const temp = `${target}.${randomUUID()}.tmp`
     try {
       fs.writeFileSync(temp, JSON.stringify(next, null, 2) + '\n', { flag: 'wx', mode: 0o600, flush: true })
-      fs.renameSync(temp, file)
+      fs.renameSync(temp, target)
     } finally { fs.rmSync(temp, { force: true }) }
     current = next
     return current
   }
-  return { get: () => current, save }
+  return { file: target, get: () => current, save }
 }
 
-module.exports = { createSettingsStore }
+module.exports = { createSettingsStore, defaultSettingsPath }

@@ -63,16 +63,31 @@ function cleanOverrides(value) {
     .filter(([, entry]) => Object.keys(entry).length))
 }
 
-function readConfig() {
+let cachedConfig = { file: null, mtimeMs: -1, size: -1, data: {} }
+
+function getConfig() {
   const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')
+  const file = path.join(home, 'usage-monitor', 'config.json')
+  const stat = fs.statSync(file, { throwIfNoEntry: false })
+  if (!stat) {
+    cachedConfig = { file, mtimeMs: -1, size: -1, data: {} }
+    return cachedConfig.data
+  }
+  if (cachedConfig.file === file && cachedConfig.mtimeMs === stat.mtimeMs && cachedConfig.size === stat.size) {
+    return cachedConfig.data
+  }
   try {
-    const config = JSON.parse(fs.readFileSync(path.join(home, 'usage-monitor', 'config.json'), 'utf8'))
-    return cleanOverrides(config.pricingOverrides ?? config.pricing ?? config)
-  } catch { return {} }
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const data = cleanOverrides(parsed?.pricingOverrides ?? parsed?.pricing ?? parsed)
+    cachedConfig = { file, mtimeMs: stat.mtimeMs, size: stat.size, data }
+    return data
+  } catch {
+    return cachedConfig.file === file ? cachedConfig.data : {}
+  }
 }
-const config = readConfig()
 
 function resolveModelInfo(id, overrides = {}) {
+  const config = getConfig()
   const base = table.get(id)
   const custom = cleanRates(overrides?.[id])
   const patch = { ...config[id], ...custom }
@@ -101,6 +116,7 @@ function calculateCost(modelId, usage, overrides) {
 }
 
 function getPricingCatalog(overrides = {}) {
+  const config = getConfig()
   const ids = new Set([...table.keys(), ...Object.keys(config), ...Object.keys(cleanOverrides(overrides))])
   return Array.from(ids, id => resolveModelInfo(id, overrides))
 }
