@@ -7,20 +7,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [1.3.0] - 2026-12-14
 
 ### Added
-- **Built-in Demo Mode (`--demo`)**: Run `codex-usage-monitor --demo` or `start --demo` to explore a full multi-account, multi-model interactive dashboard with zero local logs required.
-- **Single-Line `statusline` & Polished Bilingual CLI**: Added `codex-usage-monitor statusline [--plain] [--json]` for tmux / Starship / Codex CLI integration, zero-argument default dashboard launch (`npx codex-usage-monitor`), and Unicode progress-bar CLI tables in English & Chinese.
-- **52-Week Activity Heatmap & Share Card Export**: Added a GitHub-style daily coding activity heatmap (active days, streak, peak day) and one-click Apple-style SVG Share Card export in the Usage view.
-- **Smart Multi-Account Quota Switcher & Low-Quota Alert**: Automatically reveals an account selector inside Quota Pools when multiple hashed Codex accounts are present, plus configurable low-quota alert thresholds (`Off / 10% / 20% / 30%`).
-- **Byte-Offset Incremental Append Parser**: Appended active `.jsonl` logs now stream only newly written bytes (with safe mid-write partial line handling), cutting live-session scan overhead dramatically.
-- **ETag / `304 Not Modified` Caching**: `/api/overview` now drops duplicate legacy `rows` payload and serves `304 Not Modified` when logs and settings are unchanged.
+- **Built-in Demo Mode (`--demo`)**: Run `codex-usage-monitor --demo` or `start --demo` on an isolated default port (`48732`) with in-memory settings/pricing and `X-Monitor-Mode: demo|live` guard to explore a full multi-account, multi-model interactive dashboard with zero local logs required.
+- **Single-Line `statusline` (`--plain` & `--json`) & Terminal Integrations**: Added `codex-usage-monitor statusline [--demo] [--plain] [--json] [--lang en|zh-CN]` with warm-server fast-path, zero-argument default launch (`npx codex-usage-monitor`), bilingual CLI progress-bar tables, and copy-paste recipes in `docs/statusline-integrations.md` (tmux, Starship, Waybar, SketchyBar, PowerShell).
+- **52-Week Activity Heatmap & 2× PNG Share Card**: Added a GitHub-style Monday-aligned 52-week coding activity heatmap with fixed weekday axes (`Mon/Wed/Fri`, `一/三/五`), non-overlapping month labels, click/keyboard day filtering (`aria-pressed`), smart `ResizeObserver` right-pinning on narrow viewports, and one-click `1920×960` 2× Retina PNG Share Card export (with SVG 1.1 fallback).
+- **Smart Multi-Account Quota Switcher & Low-Quota Alert**: Automatically reveals an account selector inside Quota Pools when multiple hashed Codex accounts are present (click again to unpin and auto-follow), plus unified configurable low-quota alert thresholds (`Off / 10% / 20% / 30%`) across Header, Overview, `document.title`, and CLI `statusline --json`.
+- **Streaming Byte-Offset Incremental Append Parser**: Appended active `.jsonl` logs now stream chunk-by-chunk in `O(N)` without full-file re-reads, preserving split UTF-8 sequences, 64-bit Windows NTFS `bigint` `ino` precision, 64-byte tail continuity checks, cold-file parser eviction, and mid-write partial-line safety.
+- **Complete ETag / `304 Not Modified` Caching**: `/api/overview` drops duplicate legacy `rows` payload and hashes all observable session metadata, multi-account quota windows, pricing fingerprints, and settings.
 - **Built-in EN / 简体中文 Bilingual UI**: Auto-detects browser locale with persisted `locale` setting, adaptive dark/light SVG architecture diagrams, and English UI previews.
-- **Cross-Platform CI & Node.js >= 22.12**: Verified 3-OS GitHub Actions matrix (`ubuntu-latest`, `windows-latest`, `macos-latest`) on Node 22 LTS & Node 24, plus npm `files` packaging whitelist.
+- **Zero-Runtime-Dependency Packaging & Cross-Platform CI**: Moved frontend build libraries to `devDependencies` (`0` runtime dependencies), added hermetic `pnpm run verify:pack` tarball smoke testing without `node_modules`, and verified 4-job GitHub Actions CI across `ubuntu-latest` (`Node 22.12.0` exact lower bound & `Node 24`), `macos-latest`, and `windows-latest`.
 
 ### Fixed
-- Persist settings to `${CODEX_HOME}/usage-monitor/settings.json` (with automatic legacy `data/settings.json` fallback) so `npx` / global installs never write into read-only package directories.
-- Hot-reload `${CODEX_HOME}/usage-monitor/config.json` pricing overrides by `mtimeMs` without restarting the server.
-- Normalize Windows 8.3 short paths (`fs.realpathSync.native`) in shortcut integration tests and eliminate system-theme dark-mode first-paint flash.
-- Sync updated runtime files into existing Codex plugin cache copies during plugin installation (`install-codex-plugin.mjs`).
+- Persist settings to `${CODEX_HOME}/usage-monitor/settings.json` (with legacy `data/settings.json` fallback and multi-writer read-merge-write protection) so `npx` / global installs never write into read-only package directories.
+- Hot-reload `${CODEX_HOME}/usage-monitor/config.json` pricing overrides via pricing fingerprint invalidation without restarting the server, and attribute multi-model turns accurately per model slice.
+- Allow same-origin `blob:` images in `Content-Security-Policy` (`img-src 'self' data: blob:`) for 2× PNG Share Card canvas rasterization.
+- Keep `"Codex Usage Monitor"` prefix in alert window titles and update `Start.ps1` / `scripts/dock-follower.ps1` to resolve the new `${CODEX_HOME}\usage-monitor\settings.json` path.
+- Replace experimental `fs.globSync` and Node 22.14+ `t.waitFor` for clean, zero-warning compatibility on Node `22.12.0`, normalize Windows 8.3 short paths in shortcut tests, and fix system-theme dark-mode first-paint flash.
+- Sync updated runtime files only into matching-version Codex plugin cache copies during plugin installation (`install-codex-plugin.mjs`).
 
 ## [1.2.0] - 2026-12-13
 
