@@ -78,6 +78,18 @@ Built to adapt seamlessly between the **Codex Desktop built-in right side panel 
 - **pnpm** (for installing dependencies and bundling the frontend)
 - Existing local OpenAI Codex session logs (`$CODEX_HOME/sessions` or `~/.codex/sessions`)
 
+### Instant Try (Zero Clone, Zero Runtime Dependencies)
+
+Run the pre-built zero-dependency release tarball directly via `npx` (requires Node.js 22.12+):
+
+```bash
+# Try immediately with built-in multi-account synthetic data (no Codex logs required)
+npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.3.0/codex-usage-monitor-1.3.0.tgz --demo
+
+# Or launch directly against your local Codex logs
+npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.3.0/codex-usage-monitor-1.3.0.tgz
+```
+
 ### Clone & Build
 
 ```bash

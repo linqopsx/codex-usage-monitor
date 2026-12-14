@@ -67,6 +67,18 @@
 - **pnpm**（用于安装依赖与打包前端）
 - 本机已使用过 OpenAI Codex（默认读取 `CODEX_HOME` 或 `~/.codex/sessions` 下的本地 `.jsonl` 日志）
 
+### 零克隆秒开体验（内置预打包产物，零运行时依赖）
+
+只要本机有 Node.js 22.12+，无需克隆仓库或安装依赖，直接用 `npx` 运行 GitHub Release 预构建包：
+
+```bash
+# 内置多账号合成数据 Demo，无需本地 Codex 日志即刻体验
+npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.3.0/codex-usage-monitor-1.3.0.tgz --demo
+
+# 或直接读取你本机的真实 Codex 会话日志
+npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.3.0/codex-usage-monitor-1.3.0.tgz
+```
+
 ### 安装与构建
 
 ```bash
