@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability
+    url: https://github.com/linqopsx/codex-usage-monitor/blob/main/SECURITY.md
+    about: Please review our security policy before reporting security issues.
