@@ -3,7 +3,7 @@
 <p align="left">
   <a href="https://github.com/linqopsx/codex-usage-monitor/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/linqopsx/codex-usage-monitor/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/linqopsx/codex-usage-monitor/releases"><img alt="Release" src="https://img.shields.io/github/v/release/linqopsx/codex-usage-monitor?style=flat-square&color=10B981" /></a>
-  <img alt="Node.js 24+" src="https://img.shields.io/badge/Node.js-24%2B-339933?style=flat-square&logo=node.js&logoColor=white" />
+  <img alt="Node.js 22.12+" src="https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=node.js&logoColor=white" />
   <a href="./LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" /></a>
 </p>
 
@@ -75,7 +75,7 @@ Built to adapt seamlessly between the **Codex Desktop built-in right side panel 
 ## Quick Start
 
 ### Prerequisites
-- **Node.js >= 24**
+- **Node.js >= 22.12** (LTS 22 or 24+)
 - **pnpm** (for installing dependencies and bundling the frontend)
 - Existing local OpenAI Codex session logs (`$CODEX_HOME/sessions` or `~/.codex/sessions`)
 
@@ -110,7 +110,7 @@ From the cloned repository:
 pnpm run install:plugin
 ```
 
-The installer builds `app.js` and `app.css` if missing, copies only runtime assets to `${CODEX_HOME}/plugins/codex-usage-monitor` (default `~/.codex/plugins/codex-usage-monitor`), and atomically registers the plugin in `~/.agents/plugins/marketplace.json` without overwriting other plugins. The installed plugin runs directly on Node.js 24+ with zero `node_modules` required.
+The installer builds `app.js` and `app.css` if missing, copies only runtime assets to `${CODEX_HOME}/plugins/codex-usage-monitor` (default `~/.codex/plugins/codex-usage-monitor`), and atomically registers the plugin in `~/.agents/plugins/marketplace.json` without overwriting other plugins. The installed plugin runs directly on Node.js 22.12+ with zero `node_modules` required.
 
 Then enable **Codex Usage Monitor** in Codex Desktop's Plugins panel or via `/plugins` in Codex CLI, review/trust the `SessionStart` hook in `/hooks` if prompted, and start a new session.
 

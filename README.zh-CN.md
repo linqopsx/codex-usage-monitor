@@ -3,7 +3,7 @@
 <p align="left">
   <a href="https://github.com/linqopsx/codex-usage-monitor/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/linqopsx/codex-usage-monitor/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/linqopsx/codex-usage-monitor/releases"><img alt="Release" src="https://img.shields.io/github/v/release/linqopsx/codex-usage-monitor?style=flat-square&color=10B981" /></a>
-  <img alt="Node.js 24+" src="https://img.shields.io/badge/Node.js-24%2B-339933?style=flat-square&logo=node.js&logoColor=white" />
+  <img alt="Node.js 22.12+" src="https://img.shields.io/badge/Node.js-22.12%2B-339933?style=flat-square&logo=node.js&logoColor=white" />
   <a href="./LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" /></a>
 </p>
 
@@ -64,7 +64,7 @@
 ## 快速开始
 
 ### 环境要求
-- **Node.js >= 24**
+- **Node.js >= 22.12**（支持 Node 22 LTS 与 24+）
 - **pnpm**（用于安装依赖与打包前端）
 - 本机已使用过 OpenAI Codex（默认读取 `CODEX_HOME` 或 `~/.codex/sessions` 下的本地 `.jsonl` 日志）
 

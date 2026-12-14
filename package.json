@@ -19,7 +19,7 @@
     "lec-ui"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=22.12"
   },
   "bin": {
     "codex-usage-monitor": "./bin/codex-usage-monitor.js"

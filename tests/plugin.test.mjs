@@ -42,7 +42,7 @@ test('Windows PowerShell 5.1 parses launcher and follower, compiles their shared
   { skip: process.platform !== 'win32' }, t => {
     const { home, dest, install } = sandbox(t)
     install()
-    const script = path.join(dest, 'Start.ps1')
+    const script = fs.realpathSync.native(path.join(dest, 'Start.ps1'))
     const folder = path.join(home, 'test shortcuts')
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
       $ErrorActionPreference = 'Stop'
