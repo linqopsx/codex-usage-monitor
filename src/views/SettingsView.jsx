@@ -1,28 +1,36 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Group, Stack, SimpleGrid } from '@lec-space/ui/layout'
 import { GroupBox, FormRow } from '@lec-space/ui/group-box'
 import { Button } from '@lec-space/ui/plain-button'
+import { Callout } from '@lec-space/ui/callout'
 import { Input } from '@lec-space/ui/input'
 import { Switch } from '@lec-space/ui/plain-switch'
 import { ColorPicker } from '@lec-space/ui/color-picker'
 import { NumberInput } from '@lec-space/ui/number-input'
 import { Tag } from '@lec-space/ui/tag'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@lec-space/ui/table'
+import { Check, Copy, ExternalLink } from '@lec-space/icons/ui'
 import { Choices, Panel } from '../components/Common'
+import { fmtTime } from '../utils/format'
 import { useI18n } from '../utils/i18n'
-import { defaultRadarUrl, validRadarUrl } from '../../backend/reset-radar-url'
+import { defaultRadarUrl, isCodexResetUrl, validRadarUrl } from '../../backend/reset-radar-url'
 
 const swatches = ['#3b96ff', '#6565ed', '#a764ef', '#eb527a', '#ed8826', '#15a96e', '#05a4ac']
 const numberFormat = { maximumFractionDigits: 6, useGrouping: false }
 
 function RadarSettings({ settings, updateSettings, demo }) {
   const { t } = useI18n()
+  const isCustom = settings.resetRadarUrl && !isCodexResetUrl(settings.resetRadarUrl)
   const [draft, setDraft] = useState(null)
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
-  const url = draft ?? settings.resetRadarUrl
-  const invalid = !validRadarUrl(url)
-  const label = t('Enable online checks', '开启联网验证')
+  const raw = draft ?? (isCustom ? settings.resetRadarUrl : '')
+  const trimmed = raw.trim()
+  const targetUrl = trimmed || defaultRadarUrl
+  const invalid = trimmed.length > 0 && !validRadarUrl(trimmed)
+  const unchanged = targetUrl === settings.resetRadarUrl
+  const effectiveCustom = !isCodexResetUrl(targetUrl)
+  const label = t('Enable Tibo Reset Radar', '开启 Tibo 重置雷达')
   async function save(patch) {
     if (saving) return
     setSaving(true)
@@ -35,32 +43,161 @@ function RadarSettings({ settings, updateSettings, demo }) {
   }
   return <div className="full">
     <GroupBox title={t('Tibo Reset Radar (Opt-in)', 'Tibo 重置雷达（可选联网）')}>
-      <FormRow className="setting" label={label} description={t(
-        'Off by default. When enabled, the local server only sends a GET request for public JSON. No account, session or usage data is sent.',
-        '默认不联网。开启后，本地服务仅通过 GET 读取公开 JSON，不发送账号、会话或用量数据。')}>
+      <FormRow className="setting" label={label} description={effectiveCustom
+        ? t('Off by default. Uses your configured custom feed URL via read-only GET — no local data is sent.',
+          '默认不联网。开启后读取你已配置的自定义信号源（只读 GET），不上传任何本地数据。')
+        : t('Off by default. Uses the public codex-reset.com API (CC BY 4.0) via read-only GET (sends only your system timezone for local peak hours — no logs, prompts, or account data are ever sent).',
+          '默认不联网。开启后接入 codex-reset.com 公开 API（CC BY 4.0，只读 GET，仅附带系统时区用于显示高发时段，不上传任何日志、对话或账号数据）。')}>
         <Switch size="sm" aria-label={label} checked={settings.resetRadarEnabled}
-          disabled={saving || (!settings.resetRadarEnabled && (invalid || url !== settings.resetRadarUrl))}
-          onCheckedChange={resetRadarEnabled => save({ resetRadarEnabled })} />
+          disabled={saving || (!settings.resetRadarEnabled && invalid)}
+          onCheckedChange={resetRadarEnabled => {
+            if (resetRadarEnabled) {
+              setTouched(true)
+              if (invalid) return
+              // Always bind consent explicitly to the URL displayed to the user so concurrent URL changes cannot hijack consent.
+              save({ resetRadarEnabled: true, resetRadarUrl: targetUrl })
+            } else {
+              save({ resetRadarEnabled: false })
+            }
+          }} />
       </FormRow>
-      <form className="radar-form" noValidate onSubmit={event => {
-        event.preventDefault()
-        setTouched(true)
-        if (!invalid && url !== settings.resetRadarUrl) save({ resetRadarUrl: url })
-      }}>
-        <label htmlFor="radar-url">{t('Feed URL', '数据源地址')}</label>
-        <Input id="radar-url" type="url" autoComplete="off" spellCheck={false} value={url} disabled={saving}
-          invalid={touched && invalid} aria-describedby={touched && invalid ? 'radar-error' : undefined}
-          onChange={event => setDraft(event.target.value)} onBlur={() => setTouched(true)} />
-        <Group gap={6}>
-          <Button type="submit" disabled={saving || url === settings.resetRadarUrl}>{t('Save', '保存')}</Button>
-          <Button type="button" disabled={saving || (url === defaultRadarUrl && settings.resetRadarUrl === defaultRadarUrl)}
-            onClick={() => save({ resetRadarUrl: defaultRadarUrl })}>{t('Reset to default', '恢复默认')}</Button>
-        </Group>
-        {touched && invalid && <span id="radar-error" role="alert">{t(
-          'Enter an HTTP or HTTPS URL without credentials, up to 512 characters.',
-          '请填写不含账号密码的 HTTP 或 HTTPS 地址，最多 512 个字符。')}</span>}
-        {demo && <small>{t('Demo always uses simulated signals and stays offline.', '演示模式始终使用模拟信号，不联网。')}</small>}
-      </form>
+      <details className="radar-advanced" open={isCustom || undefined}>
+        <summary>{t('Advanced: Custom Feed URL', '高级：自定义数据源地址')}
+          {isCustom && <Tag size="sm" tone="brand">{t('Custom', '已自定义')}</Tag>}</summary>
+        <form className="radar-form" noValidate onSubmit={event => {
+          event.preventDefault()
+          setTouched(true)
+          if (!invalid && !unchanged) save({ resetRadarUrl: targetUrl })
+        }}>
+          <Input id="radar-url" aria-label={t('Custom Feed URL', '自定义数据源地址')} type="url" autoComplete="off" spellCheck={false}
+            placeholder={t('Leave blank to use codex-reset.com', '留空即默认接入 codex-reset.com')}
+            value={raw} disabled={saving} invalid={touched && invalid}
+            aria-describedby={touched && invalid ? 'radar-error' : undefined}
+            onChange={event => setDraft(event.target.value)} onBlur={() => setTouched(true)} />
+          <Group gap={6}>
+            <Button type="submit" disabled={saving || invalid || unchanged}>{t('Save', '保存')}</Button>
+            {isCustom && <Button type="button" disabled={saving}
+              onClick={() => save({ resetRadarUrl: defaultRadarUrl })}>{t('Use Default', '恢复内置源')}</Button>}
+          </Group>
+          {touched && invalid && <span id="radar-error" role="alert">{t(
+            'Enter an HTTP or HTTPS URL without credentials, up to 512 characters.',
+            '请填写不含账号密码的 HTTP 或 HTTPS 地址，最多 512 个字符。')}</span>}
+          {demo && <small>{t('Demo always uses simulated signals and stays offline.', '演示模式始终使用模拟信号，不联网。')}</small>}
+        </form>
+      </details>
+    </GroupBox>
+  </div>
+}
+
+function UpdateSettings({ version, demo }) {
+  const { t } = useI18n()
+  const [checking, setChecking] = useState(false)
+  const [result, setResult] = useState(null)
+  const [copyState, setCopyState] = useState('idle') // 'idle' | 'copied' | 'failed'
+  const abortRef = useRef(null)
+  const copyTimerRef = useRef(null)
+
+  useEffect(() => () => {
+    abortRef.current?.abort()
+    clearTimeout(copyTimerRef.current)
+  }, [])
+
+  async function checkUpdates() {
+    if (checking || demo) return
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setChecking(true)
+    try {
+      const res = await fetch('/api/check-update', { method: 'POST', signal: controller.signal })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      if (!controller.signal.aborted) setResult(data)
+    } catch (err) {
+      if (err?.name !== 'AbortError' && !controller.signal.aborted) {
+        setResult({ status: 'error', error: { code: 'local' }, releaseUrl: 'https://github.com/linqopsx/codex-usage-monitor/releases' })
+      }
+    } finally {
+      if (abortRef.current === controller) setChecking(false)
+    }
+  }
+
+  async function copyCommand(command) {
+    if (!command) return
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(command)
+      setCopyState('copied')
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopyState('idle'), 1800)
+    } catch {
+      setCopyState('failed')
+    }
+  }
+
+  const releaseHref = result?.releaseUrl && validRadarUrl(result.releaseUrl)
+    ? result.releaseUrl : 'https://github.com/linqopsx/codex-usage-monitor/releases'
+
+  return <div className="full">
+    <GroupBox title={t('Version & Updates', '版本与更新')}>
+      <FormRow className="setting"
+        label={<span className="inline">
+          <span>{t('Current Version', '当前版本')}</span>
+          {version && <Tag size="sm">v{version}</Tag>}
+          {result?.status === 'up_to_date' && !result.error && <Tag size="sm" tone="success">{t('Up to date', '已是最新')}</Tag>}
+          {result?.status === 'update_available' && <Tag size="sm" tone="brand">{t(`v${result.latestVersion} available`, `有新版本 v${result.latestVersion}`)}</Tag>}
+        </span>}
+        description={demo
+          ? t('Demo mode stays completely offline and never checks GitHub.', '演示模式完全离线，不连接 GitHub。')
+          : t('Manual check only — zero background requests. Clicking checks GitHub Releases via read-only GET.',
+            '仅在手动点击时向 GitHub Releases 发起一次只读检查，后台绝不静默联网。')}>
+        <Button disabled={checking || demo} onClick={checkUpdates}>
+          {checking ? t('Checking…', '检查中…') : t('Check for Updates', '检查更新')}
+        </Button>
+      </FormRow>
+      {result && <div className="update-result">
+        {result.status === 'update_available' && <Callout tone="brand">
+          <div className="update-body">
+            <div className="inline update-head">
+              <strong>{t(`New version v${result.latestVersion} is available`, `发现新版本 v${result.latestVersion}`)}</strong>
+              <a className="update-link" href={releaseHref} target="_blank" rel="noopener noreferrer">
+                <span>{t('Release Notes', '查看更新日志')}</span>
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            </div>
+            {result.upgradeCommand && <div className="update-cmd">
+              <code>{result.upgradeCommand}</code>
+              <Button size="sm" onClick={() => copyCommand(result.upgradeCommand)}>
+                {copyState === 'copied' ? <><Check size={13} /> {t('Copied', '已复制')}</> : <><Copy size={13} /> {t('Copy', '复制命令')}</>}
+              </Button>
+            </div>}
+            {copyState === 'failed' && <small role="alert">{t('Clipboard unavailable — select and copy the command above manually.', '剪贴板不可用，请手动选中上方命令复制。')}</small>}
+            <small>{t(
+              'Stop Local Monitor (Service & Logs tab) before running a new release tarball. For installed Codex plugins, run git pull and pnpm run install:plugin in your checkout.',
+              '运行新版压缩包前请先在「日志与服务」中停止本地监控服务；若已作为 Codex 插件安装，请在仓库目录执行 git pull 与 pnpm run install:plugin 完成升级。'
+            )}</small>
+          </div>
+        </Callout>}
+        {result.status === 'up_to_date' && !result.error && <div className="inline update-meta">
+          <small>{t(`You're on the latest release (v${result.currentVersion ?? version}).`, `当前已是最新版本（v${result.currentVersion ?? version}）。`)}
+            {result.checkedAt ? ` · ${fmtTime(result.checkedAt)}` : ''}</small>
+          <a className="update-link" href={releaseHref} target="_blank" rel="noopener noreferrer">
+            <span>{t('GitHub Releases', '查看发布页')}</span>
+            <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        </div>}
+        {result.error && <Callout tone="warning">
+          <div className="inline update-head">
+            <span>{result.error.code === 'rate_limited'
+              ? t('GitHub API rate limit reached. Try again later or open Releases directly.', 'GitHub API 触发频率限制，请稍后重试或直接打开发布页查看。')
+              : t('Could not check GitHub Releases right now. Check your network or open Releases directly.', '暂时无法连接 GitHub Releases，请检查网络或直接打开发布页查看。')}</span>
+            <a className="update-link" href={releaseHref} target="_blank" rel="noopener noreferrer">
+              <span>{t('Releases', '打开发布页')}</span>
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          </div>
+        </Callout>}
+      </div>}
     </GroupBox>
   </div>
 }
@@ -105,6 +242,7 @@ function Appearance({ settings, updateSettings, paused, setPaused, overview }) {
       </FormRow>
     </GroupBox>
     <RadarSettings {...{ settings, updateSettings, demo: overview.demo }} />
+    <UpdateSettings version={overview.version} demo={overview.demo} />
   </div>
 }
 

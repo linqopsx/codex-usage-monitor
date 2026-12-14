@@ -1,6 +1,6 @@
 {
   "name": "codex-usage-monitor",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Local-first real-time usage, speed, context window, and quota pace monitor for OpenAI Codex (Desktop & CLI).",
   "author": { "name": "linqopsx" },
   "homepage": "https://github.com/linqopsx/codex-usage-monitor",

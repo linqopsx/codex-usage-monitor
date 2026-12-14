@@ -67,6 +67,107 @@ function createMemorySettingsStore(initial = {}) {
   }
 }
 
+const lockSleepBuf = new Int32Array(new SharedArrayBuffer(4))
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    return err.code === 'EPERM'
+  }
+}
+
+function tryCreateLock(lockPath, token) {
+  const seed = `${lockPath}.${randomUUID()}.seed`
+  try {
+    fs.writeFileSync(seed, token, { flag: 'wx', mode: 0o600, flush: true })
+    try {
+      fs.linkSync(seed, lockPath)
+      return true
+    } catch (err) {
+      if (err.code === 'EEXIST') return false
+      if (err.code === 'EPERM' || err.code === 'ENOTSUP' || err.code === 'EXDEV') {
+        const fd = fs.openSync(lockPath, 'wx', 0o600)
+        try { fs.writeFileSync(fd, token, 'utf8') } finally { fs.closeSync(fd) }
+        return true
+      }
+      throw err
+    }
+  } catch (err) {
+    if (err.code === 'EEXIST') return false
+    throw err
+  } finally {
+    fs.rmSync(seed, { force: true })
+  }
+}
+
+function isAbandonedLock(lockPath) {
+  let raw1, stat1
+  try {
+    raw1 = fs.readFileSync(lockPath, 'utf8').trim()
+    stat1 = fs.statSync(lockPath)
+  } catch { return null }
+  if (raw1) {
+    const ownerPid = Number(raw1.split(':')[0])
+    if (pidAlive(ownerPid)) return null
+    // Re-read after confirming ownerPid is dead: a live successor would carry a different UUID token.
+    try {
+      const raw2 = fs.readFileSync(lockPath, 'utf8').trim()
+      return raw2 === raw1 ? raw1 : null
+    } catch { return null }
+  }
+  // Empty file left only if a crash occurred mid-write on a non-hardlink fallback filesystem.
+  if (Date.now() - stat1.mtimeMs <= 2000) return null
+  try {
+    const raw2 = fs.readFileSync(lockPath, 'utf8').trim()
+    const stat2 = fs.statSync(lockPath)
+    return !raw2 && stat2.mtimeMs === stat1.mtimeMs ? '' : null
+  } catch { return null }
+}
+
+function reclaimStaleLock(lockPath) {
+  const reclaimPath = `${lockPath}.reclaim`
+  const reclaimToken = `${process.pid}:${randomUUID()}`
+  if (!tryCreateLock(reclaimPath, reclaimToken)) {
+    const abandonedReclaim = isAbandonedLock(reclaimPath)
+    if (abandonedReclaim !== null) {
+      // Only unlink if the exact abandoned reclaim token/empty-state is still present.
+      try {
+        if (fs.readFileSync(reclaimPath, 'utf8').trim() === abandonedReclaim) fs.rmSync(reclaimPath, { force: true })
+      } catch {}
+    }
+    return
+  }
+  try {
+    if (isAbandonedLock(lockPath) !== null) fs.rmSync(lockPath, { force: true })
+  } finally {
+    try {
+      if (fs.readFileSync(reclaimPath, 'utf8').trim() === reclaimToken) fs.rmSync(reclaimPath, { force: true })
+    } catch {}
+  }
+}
+
+function withFileLock(target, fn) {
+  const lockPath = `${target}.lock`
+  const token = `${process.pid}:${randomUUID()}`
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  const deadline = Date.now() + 2000
+  while (!tryCreateLock(lockPath, token)) {
+    reclaimStaleLock(lockPath)
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting for settings lock: ${lockPath}`)
+    Atomics.wait(lockSleepBuf, 0, 0, 15)
+  }
+  try {
+    return fn()
+  } finally {
+    try {
+      if (fs.readFileSync(lockPath, 'utf8').trim() === token) fs.rmSync(lockPath, { force: true })
+    } catch {}
+  }
+}
+
 function createSettingsStore(file) {
   const explicit = typeof file === 'string' && file.length > 0
   const target = explicit ? file : defaultSettingsPath()
@@ -80,20 +181,31 @@ function createSettingsStore(file) {
   }
 
   function save(patch) {
-    // Re-read latest on-disk settings before applying patch to avoid clobbering concurrent writers.
-    const latestOnDisk = readJson(target)
-    const base = latestOnDisk ? validate(latestOnDisk, current) : current
-    const next = validate(patch, base)
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    const temp = `${target}.${randomUUID()}.tmp`
-    try {
-      fs.writeFileSync(temp, JSON.stringify(next, null, 2) + '\n', { flag: 'wx', mode: 0o600, flush: true })
-      fs.renameSync(temp, target)
-    } finally { fs.rmSync(temp, { force: true }) }
-    current = next
+    return withFileLock(target, () => {
+      // Re-read latest on-disk settings inside the lock before applying patch; never resurrect dropped or corrupted consent.
+      const latestOnDisk = readJson(target)
+      const base = latestOnDisk
+        ? validate(latestOnDisk, { ...current, resetRadarEnabled: false, resetRadarUrl: defaultRadarUrl })
+        : { ...current, resetRadarEnabled: false, resetRadarUrl: defaultRadarUrl }
+      const next = validate(patch, base)
+      const temp = `${target}.${randomUUID()}.tmp`
+      try {
+        fs.writeFileSync(temp, JSON.stringify(next, null, 2) + '\n', { flag: 'wx', mode: 0o600, flush: true })
+        fs.renameSync(temp, target)
+      } finally { fs.rmSync(temp, { force: true }) }
+      current = next
+      return current
+    })
+  }
+  function get({ fresh = false } = {}) {
+    if (fresh) {
+      const disk = readJson(target)
+      // Never inherit cached consent when the file is missing or malformed.
+      current = disk ? validate(disk) : { ...current, resetRadarEnabled: false, resetRadarUrl: defaultRadarUrl }
+    }
     return current
   }
-  return { file: target, get: () => current, save }
+  return { file: target, get, save }
 }
 
 module.exports = { createSettingsStore, createMemorySettingsStore, defaultSettingsPath }

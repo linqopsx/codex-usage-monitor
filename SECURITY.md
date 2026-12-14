@@ -6,7 +6,9 @@ Codex Usage Monitor is designed as a **100% local-first** observability tool:
 
 - **Loopback-Only Binding**: The HTTP server binds exclusively to `127.0.0.1` and never listens on public network interfaces.
 - **Cross-Site Request Protection**: All `/api/*` endpoints enforce strict `Host`, `Origin`, and `Sec-Fetch-Site` validation to prevent DNS rebinding and cross-site browser access.
-- **Zero Telemetry**: No session logs, usage statistics, or diagnostics are ever transmitted to external servers.
+- **Zero Telemetry & Explicit Opt-In Network Features**: No session logs, prompts, usage statistics, or account diagnostics are ever transmitted to external servers. Two optional network conveniences exist and are strictly user-initiated:
+  - **Tibo Reset Radar** (off by default): when explicitly enabled in Settings, performs read-only `GET` requests to `codex-reset.com` (CC BY 4.0, sending only the system timezone for local peak hours) or a user-configured HTTPS feed URL.
+  - **Manual Update Check** (`POST /api/check-update`): never runs in the background or on startup; only performs a single read-only `GET` to GitHub Releases when the user explicitly clicks **Check for Updates** in Settings (disabled in Demo mode).
 - **Data Minimization**: Account identifiers are hashed and truncated to 8-character anonymous labels. Full conversation contents and tool payloads are excluded from in-memory caches and API responses.
 - **CSV Export Hardening**: Exported CSV fields neutralize spreadsheet formula injection prefixes.
 
@@ -14,8 +16,8 @@ Codex Usage Monitor is designed as a **100% local-first** observability tool:
 
 | Version | Supported |
 | --- | --- |
-| `1.3.x` | Yes |
-| `< 1.3.0` | Upgrade to latest release |
+| `1.4.x` | Yes |
+| `< 1.4.0` | Upgrade to latest release |
 
 ## Reporting a Vulnerability
 

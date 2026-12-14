@@ -3,12 +3,14 @@ const fs = require('node:fs')
 const path = require('node:path')
 const http = require('node:http')
 const { createHash } = require('node:crypto')
+const { version: appVersion } = require('./package.json')
 const { createScanner } = require('./backend/session-parser')
 const { getPricingCatalog, getPricingFingerprint } = require('./backend/pricing')
 const { createSettingsStore, createMemorySettingsStore } = require('./backend/settings-store')
 const { createDemoScanner } = require('./backend/demo-fixture')
 const { createResetRadarClient, createDemoResetRadar } = require('./backend/reset-radar')
 const { validRadarUrl } = require('./backend/reset-radar-url')
+const { createUpdateChecker, RELEASES_PAGE } = require('./backend/update-checker')
 
 const host = '127.0.0.1'
 const assets = new Map([
@@ -53,7 +55,7 @@ async function readSettings(req) {
 function overview(result, settings, { includeRows = false, demo = false } = {}) {
   const sessions = result.sessions.map(({ steps, turns, ...s }) => ({ ...s,
     turns: turns.map(({ toolCalls, ...turn }) => turn) }))
-  const payload = { ...result, sessions, demo, uptimeSec: Math.floor(process.uptime()), settings,
+  const payload = { ...result, sessions, demo, version: appVersion, uptimeSec: Math.floor(process.uptime()), settings,
     pricingCatalog: getPricingCatalog(settings.pricingOverrides, { ignoreConfig: demo }) }
   if (includeRows) {
     // Retain compact rows only for legacy /data clients.
@@ -132,6 +134,7 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
   store = demo ? createMemorySettingsStore({ currency: 'USD', locale: 'en' }) : createSettingsStore() } = {}) {
   const mode = demo ? 'demo' : 'live'
   const radar = createResetRadarClient()
+  const updater = createUpdateChecker()
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'")
@@ -175,6 +178,15 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
           const { sessions, safety, account, accounts, ...stats } = await scanner.scan(store.get().pricingOverrides, true)
           return json(res, { ...stats, sessionCount: sessions.length, safetyCalls: safety.totalCalls })
         }
+        if (route === '/api/check-update') {
+          if (demo) {
+            return json(res, {
+              demo: true, currentVersion: appVersion, latestVersion: null, updateAvailable: false,
+              status: 'demo', releaseUrl: RELEASES_PAGE, upgradeCommand: null, checkedAt: Date.now(), error: null
+            })
+          }
+          return json(res, await updater.check())
+        }
       }
       if (method !== 'GET') return res.writeHead(405).end()
       if (route === '/health') {
@@ -208,7 +220,7 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
         const { now, unexpectedResets } = await scanner.scan(settings.pricingOverrides)
         if (demo) return json(res, createDemoResetRadar(now, unexpectedResets))
         // Consent or the feed may have changed while scanning.
-        const { resetRadarEnabled, resetRadarUrl } = store.get()
+        const { resetRadarEnabled, resetRadarUrl } = store.get({ fresh: true })
         return json(res, await radar.get({ enabled: resetRadarEnabled, url: resetRadarUrl,
           refresh: url.searchParams.get('refresh') === '1', unexpectedResets }))
       }
@@ -237,7 +249,10 @@ function createServer({ demo = process.env.CODEX_USAGE_MONITOR_DEMO === '1',
       return json(res, { error: 'Internal server error' }, 500)
     }
   })
-  server.on('close', radar.clear)
+  server.on('close', () => {
+    radar.clear()
+    updater.clear()
+  })
   return server
 }
 

@@ -1,6 +1,6 @@
 'use strict'
 
-const defaultRadarUrl = 'https://linqopsx.github.io/assets/ai-news/reset-radar.json'
+const defaultRadarUrl = 'https://codex-reset.com'
 
 function validRadarUrl(value) {
   if (typeof value !== 'string' || value.length > 512 || !/^https?:\/\//i.test(value) || /\s/.test(value)) return false
@@ -8,4 +8,11 @@ function validRadarUrl(value) {
   return !!url && !url.username && !url.password
 }
 
-module.exports = { defaultRadarUrl, validRadarUrl }
+function isCodexResetUrl(value) {
+  if (!validRadarUrl(value)) return false
+  const url = URL.parse(value)
+  return url.protocol === 'https:' && url.hostname.toLowerCase() === 'codex-reset.com' &&
+    (url.pathname === '' || url.pathname === '/')
+}
+
+module.exports = { defaultRadarUrl, validRadarUrl, isCodexResetUrl }

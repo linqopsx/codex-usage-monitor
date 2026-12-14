@@ -150,11 +150,11 @@ function titleFromPrompt(content) {
   return chars.length > 36 ? chars.slice(0, 36).join('') + '…' : cleaned || null
 }
 
-function createFileParser(initialMtimeMs) {
+function createFileParser(initialMtimeMs, fileKey) {
   const meta = { id: null, source: 'cli', accountTag: null, cwd: null, originator: null, cliVersion: null }
   const turns = new Map(), guardianEvents = [], responseIds = new Set(), active = new Set()
   const quotaSamples = []
-  let current, quota, promptTitle, capacity = null, chars = {}, latest = new Date(initialMtimeMs).toISOString()
+  let current, quota, promptTitle, capacity = null, chars = {}, latest = new Date(initialMtimeMs).toISOString(), seenTimestamp = false
   let previous = usage(), model = 'unknown', effort = null, compacted = false
 
   function turn(id, at) {
@@ -185,11 +185,14 @@ function createFileParser(initialMtimeMs) {
     chars[key] = (chars[key] || 0) + size
   }
 
-  function tokenCount(p, at) {
+  function tokenCount(p, at, reliableAt) {
     const snapshot = quotaSnapshot(p.rate_limits, at)
     if (snapshot) {
       if (!quota || at >= quota.quotaAt) quota = snapshot
-      quotaSamples.push({ at, accountTag: meta.accountTag || 'default', primary: snapshot.primary, secondary: snapshot.secondary })
+      if (reliableAt) {
+        quotaSamples.push({ at, fileKey, seq: quotaSamples.length, accountTag: meta.accountTag || 'default',
+          limitId: text(p.rate_limits.limit_id) || 'default', primary: snapshot.primary, secondary: snapshot.secondary })
+      }
     }
     const info = p.info
     if (!info) return
@@ -216,7 +219,9 @@ function createFileParser(initialMtimeMs) {
     const p = record.payload
     if (record.type === 'compacted') { chars = {}; compacted = true; return }
     if (!p || typeof p !== 'object') return
-    const at = timestamp(record.timestamp) || timestamp(p.timestamp) || latest
+    const explicitAt = timestamp(record.timestamp) || timestamp(p.timestamp)
+    if (explicitAt) seenTimestamp = true
+    const at = explicitAt || latest
     latest = at
     if (record.type === 'session_meta') {
       meta.id = text(p.id) || text(p.session_id)
@@ -276,7 +281,7 @@ function createFileParser(initialMtimeMs) {
           }
           break
         }
-        case 'token_count': tokenCount(p, at); break
+        case 'token_count': tokenCount(p, at, seenTimestamp); break
         case 'raw_response_completed':
           if (p.guardian) guardianEvents.push({ timestamp: at, responseId: text(p.response_id),
             model: text(p.guardian.model) || 'codex-auto-review',
@@ -388,7 +393,8 @@ function createResetTracker() {
       const prior = cursors.get(id)
       if (prior && prior.samples !== samples) replay = true
       for (let i = prior?.length ?? 0; i < samples.length; i++) {
-        if (samples[i].at < latest) replay = true
+        // A tie may sort before an already processed sample from another file.
+        if (samples[i].at <= latest) replay = true
         added.push(samples[i])
       }
       next.set(id, { samples, length: samples.length })
@@ -403,7 +409,11 @@ function createResetTracker() {
       }
     }
     cursors = next
-    added.sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+    added.sort((a, b) => {
+      if (a.at !== b.at) return a.at < b.at ? -1 : 1
+      if (a.fileKey !== b.fileKey) return a.fileKey < b.fileKey ? -1 : 1
+      return a.seq - b.seq
+    })
     for (const sample of added) {
       const { accountTag } = sample
       latest = sample.at
@@ -411,7 +421,7 @@ function createResetTracker() {
         const curr = sample[key]
         if (!curr) continue
         const pool = key === 'primary' ? '5h' : '7d'
-        const series = accountTag + ':' + pool
+        const series = `${accountTag}|${sample.limitId}|${pool}`
         const prev = previous.get(series)
         previous.set(series, curr)
         if (!prev?.resetsAt || prev.resetsAt >= 1e11 || curr.usedPercent >= prev.usedPercent) continue
@@ -499,7 +509,7 @@ function createScanner(explicitHome) {
             parsedFiles++
             incrementalFiles++
           } else {
-            const parser = createFileParser(mtimeMs)
+            const parser = createFileParser(mtimeMs, file)
             const offset = await readAppendedRecords(file, 0, parser.visit)
             const cold = nowWall - mtimeMs > COLD_FILE_AGE_MS
             entry = {

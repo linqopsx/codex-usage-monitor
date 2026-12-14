@@ -84,10 +84,10 @@ Run the pre-built zero-dependency release tarball directly via `npx` (requires N
 
 ```bash
 # Try immediately with built-in multi-account synthetic data (no Codex logs required)
-npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.3.0/codex-usage-monitor-1.3.0.tgz --demo
+npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.4.0/codex-usage-monitor-1.4.0.tgz --demo
 
 # Or launch directly against your local Codex logs
-npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.3.0/codex-usage-monitor-1.3.0.tgz
+npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.4.0/codex-usage-monitor-1.4.0.tgz
 ```
 
 ### Clone & Build

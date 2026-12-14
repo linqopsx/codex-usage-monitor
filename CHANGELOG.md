@@ -4,6 +4,23 @@ All notable changes to **Codex Usage Monitor** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-14
+
+### Added
+- **Opt-In Tibo Reset Radar (`codex-reset.com` CC BY 4.0 + Local Cross-Verification)**:
+  - Off by default with explicit opt-in consent bound to the displayed feed URL in Settings (custom feed URLs supported under collapsed Advanced disclosure).
+  - Aggregates the documented public `codex-reset.com` REST APIs (`/api/forecast`, `/api/feed?locale=zh`, `/api/status-history`) through a backend adapter (`backend/reset-radar.js`) with descriptive `User-Agent`, isolated optional-endpoint timeouts, strict schema validation, and `Retry-After` backoff — plus full compatibility with custom single-file `reset-radar.json` feeds.
+  - Cross-checks global reset announcements and service incidents against **local unexpected quota drops** detected directly from your Codex `.jsonl` logs (`backend/session-parser.js`) across accounts and `limit_id` pools.
+  - Apple HIG circular probability ring (`24h` / `48h` horizons), live-ticking elapsed clock, local peak-hour window, service degradation tags, segmented `All | Confirmed` signal cards, and visible CC BY 4.0 attribution (`Data: codex-reset.com`).
+- **Zero-Telemetry Manual Update Checker (`POST /api/check-update`)**:
+  - New **Version & Updates** card in Settings (`backend/update-checker.js`) that never phones home in the background or in Demo mode.
+  - On explicit user click, checks GitHub Releases with `If-None-Match` (`ETag 304`), validates release assets and URLs, and falls back to the public `/releases/latest` 302 tag redirect if unauthenticated `api.github.com` hits IP rate limits.
+
+### Fixed
+- Hardened cross-process `settings.json` persistence (`backend/settings-store.js`) with atomic hardlink lockfiles and stale-lock recovery so concurrent writers cannot drop consent revocations.
+- Preserved first-observation timestamps (`observedAt`) across HTTP `304` and key-reordered `200` responses so status-only confirmations expire cleanly after 24 hours.
+- Prevented fallback `mtimeMs`-only log samples without explicit timestamps from triggering false local reset detections.
+
 ## [1.3.0] - 2026-12-14
 
 ### Added

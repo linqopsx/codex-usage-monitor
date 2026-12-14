@@ -73,10 +73,10 @@
 
 ```bash
 # 内置多账号合成数据 Demo，无需本地 Codex 日志即刻体验
-npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.3.0/codex-usage-monitor-1.3.0.tgz --demo
+npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.4.0/codex-usage-monitor-1.4.0.tgz --demo
 
 # 或直接读取你本机的真实 Codex 会话日志
-npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.3.0/codex-usage-monitor-1.3.0.tgz
+npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.4.0/codex-usage-monitor-1.4.0.tgz
 ```
 
 ### 安装与构建

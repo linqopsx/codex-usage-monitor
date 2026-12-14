@@ -5,11 +5,12 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { calculateCost, getPricingCatalog, resolveModelInfo } from '../backend/pricing.js'
 import { computeQuotaPace } from '../backend/quota-pace.js'
 import { createScanner } from '../backend/session-parser.js'
 import { createResetRadarClient, buildCrossCheck } from '../backend/reset-radar.js'
+import { compareSemver, createUpdateChecker, RELEASES_PAGE } from '../backend/update-checker.js'
 import { createSettingsStore, createMemorySettingsStore, defaultSettingsPath } from '../backend/settings-store.js'
 import { createDemoScanner } from '../backend/demo-fixture.js'
 import { buildHeatmap, isLowQuota, summarize as summarizeConsumption } from '../backend/consumption.mjs'
@@ -26,20 +27,50 @@ function tempDir(t) {
   return root
 }
 
-test('unexpected resets follow adjacent account and pool snapshots across files and incremental appends', async t => {
+function quotaFixture(t) {
   const home = tempDir(t)
   const dir = path.join(home, 'sessions')
   fs.mkdirSync(dir)
   const base = Math.floor(Date.now() / 1000) - 3600
   const file = id => path.join(dir, id + '.jsonl')
   const iso = seconds => new Date((base + seconds) * 1000).toISOString()
-  const quota = (seconds, used, reset, pool = 'primary') => JSON.stringify({
+  const quota = (seconds, used, reset, pool = 'primary', limit_id) => JSON.stringify({
     timestamp: iso(seconds), type: 'event_msg', payload: { type: 'token_count',
-      rate_limits: { [pool]: { used_percent: used, resets_at: reset == null ? null : base + reset } } }
+      rate_limits: { limit_id, [pool]: { used_percent: used, resets_at: reset == null ? null : base + reset } } }
   }) + '\n'
-  function write(id, account, rows) {
-    fs.writeFileSync(file(id), JSON.stringify({ type: 'session_meta', payload: { id, creator_account_id: account } }) + '\n' + rows.join(''))
+  function write(name, account, rows, id = name) {
+    fs.writeFileSync(file(name), JSON.stringify({ type: 'session_meta', payload: { id, creator_account_id: account } }) + '\n' + rows.join(''))
   }
+  return { home, file, base, iso, quota, write }
+}
+
+test('unexpected resets track each limit_id independently and default missing IDs', async t => {
+  const { home, file, quota, write } = quotaFixture(t)
+  const sample = (at, used, limit) => quota(at, used, 5000, 'primary', limit)
+  write('a', null, [sample(0, 90), sample(1, 2, 'other')])
+  const scanner = createScanner(home)
+  assert.deepEqual((await scanner.scan()).unexpectedResets, [])
+  fs.appendFileSync(file('a'), sample(2, 95, 'other') + sample(3, 1, 'default') + sample(3, 3, 'other'))
+  const { unexpectedResets } = await scanner.scan()
+  assert.deepEqual(unexpectedResets.map(e => [e.fromUsedPercent, e.toUsedPercent]), [[95, 3], [90, 1]])
+  assert.notEqual(unexpectedResets[0].id, unexpectedResets[1].id)
+})
+
+test('unexpected resets replay equal timestamps in file and record order', async t => {
+  const { home, file, quota, write } = quotaFixture(t)
+  write('a', null, [quota(0, 98, 5000)], 'z')
+  write('b', null, [quota(1, 75, 5000)], 'a')
+  const scanner = createScanner(home)
+  assert.equal((await scanner.scan()).unexpectedResets.length, 1)
+  fs.appendFileSync(file('a'), quota(1, 93, 5000) + quota(1, 85, 5000))
+  const incremental = await scanner.scan()
+  assert.equal(incremental.incrementalFiles, 1)
+  assert.deepEqual(incremental.unexpectedResets, (await scanner.scan({}, true)).unexpectedResets)
+  assert.deepEqual(incremental.unexpectedResets, [])
+})
+
+test('unexpected resets follow adjacent account and pool snapshots across files and incremental appends', async t => {
+  const { home, file, base, iso, quota, write } = quotaFixture(t)
   write('a', null, [quota(20, 65, 5000), quota(30, 51, 1840), quota(40, 10, 50),
     quota(50, 0, null), quota(60, 90, null), quota(70, 2, 5000)])
   write('b', null, [quota(0, 80, 1821), quota(10, 97, 6000, 'secondary')])
@@ -77,7 +108,7 @@ test('reset radar validates consent and feed URLs before fetching', async () => 
   const store = createMemorySettingsStore()
   const { resetRadarEnabled, resetRadarUrl } = store.get()
   assert.equal(resetRadarEnabled, false)
-  assert.equal(resetRadarUrl, 'https://linqopsx.github.io/assets/ai-news/reset-radar.json')
+  assert.equal(resetRadarUrl, 'https://codex-reset.com')
   assert.equal(store.save({ resetRadarEnabled: 'true' }).resetRadarEnabled, false)
   let calls = 0
   const client = createResetRadarClient({ fetchImpl: () => { calls++ } })
@@ -100,7 +131,7 @@ test('reset radar caches, revalidates, isolates feeds and fails open on timeout,
     calls.push(options)
     return respond(options)
   } })
-  const get = (opts = {}) => client.get({ enabled: true, ...opts })
+  const get = (opts = {}) => client.get({ enabled: true, url: 'https://example.org/feed.json', ...opts })
   const [first, concurrent] = await Promise.all([get(), get()])
   assert.deepEqual(first.remote, remote)
   assert.deepEqual(first, concurrent)
@@ -115,6 +146,7 @@ test('reset radar caches, revalidates, isolates feeds and fails open on timeout,
     ['timeout', ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))],
     ['unavailable', () => { throw new Error('private details') }],
     ['invalid_feed', () => Response.json({ schema_version: 2 })],
+    ['invalid_feed', () => Response.json({ schema_version: 1, prediction: { prob_24h: 1.5 } })],
     ['invalid_feed', () => Response.json({ schema_version: 1, recent_signals: [{}, { summary_en: {} }] })],
     ['http', () => new Response(null, { status: 503 })]
   ]) {
@@ -136,7 +168,7 @@ test('reset radar discards late responses when the feed changes or consent is re
   const requests = []
   const client = createResetRadarClient({ fetchImpl: (url, { signal }) =>
     new Promise(resolve => requests.push({ url, signal, resolve })) })
-  const first = client.get({ enabled: true })
+  const first = client.get({ enabled: true, url: 'https://example.org/a.json' })
   const options = { enabled: true, url: 'https://example.org/feed' }
   const second = client.get(options)
   assert.ok(requests[0].signal.aborted)
@@ -162,13 +194,219 @@ test('reset radar revalidates after five minutes', async t => {
     calls++
     return Response.json({ schema_version: 1 })
   } })
-  await client.get({ enabled: true })
+  await client.get({ enabled: true, url: 'https://example.org/feed.json' })
   now += 299999
-  await client.get({ enabled: true })
+  await client.get({ enabled: true, url: 'https://example.org/feed.json' })
   assert.equal(calls, 1)
   now++
-  await client.get({ enabled: true })
+  await client.get({ enabled: true, url: 'https://example.org/feed.json' })
   assert.equal(calls, 2)
+})
+
+test('codex-reset.com adapter normalizes public APIs, sends User-Agent, degrades partially and honors Retry-After', async t => {
+  const start = Date.parse('2026-12-14T13:00:00Z')
+  let now = start
+  t.mock.method(Date, 'now', () => now)
+  const calls = []
+  let failOptional = false
+  let rateLimit = false
+  const forecast = {
+    updated_at: '2026-12-14T12:59:00Z',
+    probabilities: { raw_24h: 0.141, raw_48h: 0.262, rounded_24h: 14, rounded_48h: 26 },
+    confidence: 'medium',
+    last_reset_at: '2026-12-12T04:00:02.000Z',
+    age_days: 2.4,
+    time_window: { start_hour: 12, end_hour: 15, label: '12 PM - 3 PM', timezone: 'Asia/Shanghai' },
+    cadence: { weighted_mean_days: 7.1, recent_median_days: 2.6 }
+  }
+  const feed = {
+    events: [
+      { id: '1', group: 'reset', scope: 'global', announced_at: '2026-12-12T04:00:02.000Z',
+        url: 'https://x.com/thsottiaux/status/1', summary: 'Reset landed. https://t.co/abc', localized_summary: '重置已完成。https://t.co/abc' },
+      { id: '2', group: 'credits', scope: 'global', announced_at: '2026-12-14T12:00:00.000Z',
+        url: 'https://x.com/thsottiaux/status/2', summary: 'Banked reset credit' }
+    ],
+    tweets: [
+      { at: '2026-12-13T18:00:00.000Z', kind: 'limits', url: 'https://x.com/thsottiaux/status/3',
+        text: '3X applies to weekly limits', localized_text: '3倍适用于每周限制' },
+      { at: '2026-12-14T01:00:00.000Z', kind: 'other', url: 'https://x.com/thsottiaux/status/4', text: 'Random off-topic reply' }
+    ]
+  }
+  const status = {
+    current: { degraded: true, surfaces: [{ label: 'Codex CLI', status: 'degraded_performance' }, { label: 'Desktop', status: 'operational' }] },
+    incidents: [{ name: 'Elevated errors in Codex', status: 'monitoring', started_at: '2026-12-13T21:43:00Z', resolved_at: null,
+      source_url: 'https://status.openai.com/incidents/1', codex_related: true }]
+  }
+  const client = createResetRadarClient({ fetchImpl: async (url, options) => {
+    calls.push({ url, ua: options.headers['User-Agent'] })
+    if (rateLimit) return new Response(null, { status: 429, headers: { 'Retry-After': '120' } })
+    if (url.includes('/api/forecast')) return Response.json(forecast)
+    if (failOptional) return new Response(null, { status: 503 })
+    if (url.includes('/api/feed')) return Response.json(feed)
+    if (url.includes('/api/status-history')) return Response.json(status)
+    return new Response(null, { status: 404 })
+  } })
+
+  const first = await client.get({ enabled: true })
+  assert.equal(calls.length, 3)
+  assert.ok(calls.every(c => c.ua.startsWith('codex-usage-monitor/')))
+  assert.equal(first.remote.attribution.label, 'codex-reset.com')
+  assert.equal(first.remote.attribution.url, 'https://codex-reset.com/')
+  assert.equal(first.remote.prediction.prob_24h, 0.14)
+  assert.equal(first.remote.prediction.prob_48h, 0.26)
+  assert.equal(first.remote.prediction.sample_size, 1) // banked credits excluded from global reset count
+  assert.equal(first.remote.prediction.peak_window.label, '12 PM - 3 PM')
+  assert.equal(first.remote.prediction.degraded, true)
+  assert.deepEqual(first.remote.prediction.degraded_surfaces, ['Codex CLI'])
+  assert.equal(first.remote.last_confirmed_reset.summary_en, 'Reset landed.')
+  assert.equal(first.remote.last_confirmed_reset.summary_zh, '重置已完成。')
+  assert.equal(first.remote.recent_signals.some(s => s.summary_en.includes('off-topic')), false)
+  assert.equal(first.remote.recent_signals.some(s => s.summary_en.includes('Banked')), false)
+
+  // Optional feed/status failure still succeeds cleanly via forecast.
+  failOptional = true
+  const degradedRes = await client.get({ enabled: true, refresh: true })
+  assert.equal(degradedRes.error, null)
+  assert.equal(degradedRes.remote.prediction.prob_24h, 0.14)
+  assert.equal(degradedRes.remote.attribution.licenseUrl, 'https://creativecommons.org/licenses/by/4.0/')
+
+  // Hanging optional feed/status timeout is isolated and does not abort a valid forecast.
+  const isolatedClient = createResetRadarClient({ timeoutMs: 80, fetchImpl: async (url, { signal }) => {
+    if (url.includes('/api/forecast')) return Response.json(forecast)
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  } })
+  const isolatedRes = await isolatedClient.get({ enabled: true })
+  assert.equal(isolatedRes.error, null)
+  assert.equal(isolatedRes.remote.prediction.prob_24h, 0.14)
+
+  // Malformed or contradictory public forecasts are rejected without overwriting the last valid cache.
+  for (const badForecast of [
+    { probabilities: {} },
+    { probabilities: { rounded_24h: 80, rounded_48h: 20 } },
+    { probabilities: { rounded_24h: -5, rounded_48h: 20 } }
+  ]) {
+    const badClient = createResetRadarClient({ fetchImpl: async url =>
+      url.includes('/api/forecast') ? Response.json(badForecast) : new Response(null, { status: 404 }) })
+    assert.equal((await badClient.get({ enabled: true })).error?.code, 'invalid_feed')
+  }
+
+  // HTTP 429 Retry-After (both numeric seconds and >1h HTTP-date) suppresses retries until window elapses and serves stale cache.
+  rateLimit = true
+  const limited = await client.get({ enabled: true, refresh: true })
+  assert.deepEqual(limited.error, { code: 'http', status: 429 })
+  assert.equal(limited.stale, true)
+  const countAfter429 = calls.length
+  now += 60000
+  const stillLimited = await client.get({ enabled: true, refresh: true })
+  assert.equal(calls.length, countAfter429)
+  assert.equal(stillLimited.stale, true)
+  rateLimit = false
+  now += 60001
+  const recovered = await client.get({ enabled: true, refresh: true })
+  assert.equal(recovered.error, null)
+  assert.ok(calls.length > countAfter429)
+
+  // Long (>1h) HTTP-date Retry-After is honored in full rather than truncated to 1 hour, and scoped to originating URL.
+  const twoHoursLater = new Date(now + 7200000).toUTCString()
+  let dateCalls = 0
+  const dateClient = createResetRadarClient({ fetchImpl: async url => {
+    dateCalls++
+    if (url.includes('other.example')) return Response.json({ schema_version: 1, status: 'low', likelihood_score: 0.2 })
+    return new Response(null, { status: 429, headers: { 'Retry-After': twoHoursLater } })
+  } })
+  assert.equal((await dateClient.get({ enabled: true })).error?.status, 429)
+  const callsAfterDate429 = dateCalls
+  now += 3600000 + 5000 // > 1h, still < 2h
+  assert.equal((await dateClient.get({ enabled: true, refresh: true })).error?.status, 429)
+  assert.equal(dateCalls, callsAfterDate429)
+  // Switching to another feed URL immediately clears the prior URL's 429 cooldown even with empty cache.
+  const switched = await dateClient.get({ enabled: true, url: 'https://other.example/feed.json' })
+  assert.equal(switched.error, null)
+  assert.equal(switched.remote.status, 'low')
+
+  // Optional endpoint 429 cooldown never breaks a valid forecast or subsequent cached reads.
+  let opt429FeedCalls = 0
+  const opt429Client = createResetRadarClient({ fetchImpl: async url => {
+    if (url.includes('/api/forecast')) return Response.json(forecast)
+    if (url.includes('/api/feed')) {
+      opt429FeedCalls++
+      return new Response(null, { status: 429, headers: { 'Retry-After': '120' } })
+    }
+    return Response.json(status)
+  } })
+  const optRes1 = await opt429Client.get({ enabled: true })
+  assert.equal(optRes1.error, null)
+  assert.equal(optRes1.remote.prediction.prob_24h, 0.14)
+  const optRes2 = await opt429Client.get({ enabled: true })
+  assert.equal(optRes2.error, null)
+  assert.equal(optRes2.stale, false)
+  assert.equal(opt429FeedCalls, 1)
+
+  // Unrelated older feed events, malformed optional dates, and empty announcement shells never corrupt forecasts.
+  const edgeClient = createResetRadarClient({ fetchImpl: async url => {
+    if (url.includes('/api/forecast')) return Response.json({
+      probabilities: { rounded_24h: 15, rounded_48h: 30 },
+      last_reset_at: '2026-12-14T12:00:00Z',
+      official_signal: {},
+      teased_window: {}
+    })
+    if (url.includes('/api/feed')) return Response.json({
+      events: [
+        { id: 'bad', group: 'reset', announced_at: 'not a date', scope: 'weekly', summary: 'Bad date' },
+        { id: 'old', group: 'reset', announced_at: '2026-12-11T00:00:00Z', scope: 'weekly', summary: 'Old weekly reset' }
+      ]
+    })
+    return new Response(null, { status: 404 })
+  } })
+  const edgeRes = await edgeClient.get({ enabled: true })
+  assert.equal(edgeRes.error, null)
+  assert.equal(edgeRes.remote.active_announcement, null)
+  assert.equal(edgeRes.remote.last_confirmed_reset.scope, 'all')
+  assert.equal(edgeRes.remote.last_confirmed_reset.source_name, 'codex-reset.com')
+
+  // Structured reset event scope beats a newer raw tweet sharing the same URL, and windowless signals carry a 72h expiry.
+  const scopeClient = createResetRadarClient({ fetchImpl: async url => {
+    if (url.includes('/api/forecast')) return Response.json({
+      probabilities: { rounded_24h: 15, rounded_48h: 30 },
+      official_signal: { summary: 'Reset soon', at: '2026-12-14T12:00:00Z' }
+    })
+    if (url.includes('/api/feed')) return Response.json({
+      events: [{ id: 'w1', group: 'reset', scope: 'weekly', announced_at: '2026-12-14T11:00:00Z',
+        url: 'https://x.com/thsottiaux/status/777', summary: 'Weekly reset' }],
+      tweets: [{ at: '2026-12-14T11:05:00Z', kind: 'candidate', explicit_reset_claim: true,
+        url: 'https://x.com/thsottiaux/status/777', text: 'Weekly reset' }]
+    })
+    if (url.includes('/api/status-history')) return Response.json({
+      incidents: [{ name: 'Bad status obj', status: { nested: 1 }, started_at: '2026-12-14T10:00:00Z', resolved_at: null, codex_related: true }]
+    })
+    return new Response(null, { status: 404 })
+  } })
+  const scopeRes = await scopeClient.get({ enabled: true })
+  assert.equal(scopeRes.error, null)
+  assert.equal(scopeRes.remote.recent_signals.find(s => s.source_url.endsWith('/777')).scope, 'weekly')
+  assert.equal(scopeRes.remote.active_announcement.expected_window_end, '2026-12-17T12:00:00.000Z')
+
+  // Malformed attribution license objects, out-of-range likelihood_score, and non-string degraded_surfaces are rejected by validFeed.
+  for (const badCustom of [
+    { schema_version: 1, attribution: { label: 'x', url: 'https://example.org', license: { name: 'CC' } } },
+    { schema_version: 1, status: 'high', likelihood_score: 80 },
+    { schema_version: 1, prediction: { degraded: true, degraded_surfaces: [{ toString: null }] } },
+    { schema_version: 1, prediction: { peak_window: { label: 123 } } }
+  ]) {
+    const c = createResetRadarClient({ fetchImpl: async () => Response.json(badCustom) })
+    assert.equal((await c.get({ enabled: true, url: 'https://example.org/bad.json' })).error?.code, 'invalid_feed')
+  }
+
+  // Future announcement start (+5d) with no end never receives an expiry preceding its scheduled start.
+  const futureAnnClient = createResetRadarClient({ fetchImpl: async url => {
+    if (url.includes('/api/forecast')) return Response.json({
+      probabilities: { rounded_24h: 15, rounded_48h: 30 },
+      official_signal: { summary: 'Reset in 5d', at: '2026-12-14T12:00:00Z', window_start: '2026-12-19T12:00:00Z' }
+    })
+    return new Response(null, { status: 404 })
+  } })
+  const futureAnn = await futureAnnClient.get({ enabled: true })
+  assert.ok(Date.parse(futureAnn.remote.active_announcement.expected_window_end) > Date.parse('2026-12-19T12:00:00Z'))
 })
 
 test('reset radar cross-checks confirmations, announcements and local observations within their time windows', () => {
@@ -185,20 +423,137 @@ test('reset radar cross-checks confirmations, announcements and local observatio
   assert.equal(result(remote, [-25]), 'announced_unconfirmed')
   assert.equal(result({ last_confirmed_reset: { ...confirmed, effective_at: at(-25) } }, [-1]), 'silent_local_reset')
   assert.equal(result(null, [-72]), 'silent_local_reset')
+  // A local drop from 2+ days ago that matches a historical confirmed reset must not masquerade as a silent reset today.
+  assert.equal(result({ status: 'elevated', last_confirmed_reset: { event_type: 'confirmed_reset', scope: 'unknown', published_at: at(-56) } }, [-52]), 'monitoring')
+  // A 22h-apart same-pool pair that was verified_active stays explained after crossing 24h; mismatched pools or future confirmations never suppress real local drops.
+  assert.equal(buildCrossCheck(
+    { last_confirmed_reset: { event_type: 'confirmed_reset', scope: 'weekly', effective_at: at(-25) } },
+    [{ pool: '7d', detectedAt: at(-3) }], now
+  ).verdict, 'monitoring')
+  assert.equal(buildCrossCheck(
+    { last_confirmed_reset: { event_type: 'confirmed_reset', scope: 'weekly', effective_at: at(-25) } },
+    [{ pool: '5h', detectedAt: at(-3) }], now
+  ).verdict, 'silent_local_reset')
+  assert.equal(result({ last_confirmed_reset: { event_type: 'confirmed_reset', scope: 'all', effective_at: at(2) } }, [-1]), 'silent_local_reset')
+  // Expired scoped confirmation must not be widened by a fresh status-only recently_reset flag.
+  assert.equal(buildCrossCheck(
+    { status: 'recently_reset', generated_at: at(0), last_confirmed_reset: { event_type: 'confirmed_reset', scope: 'weekly', effective_at: at(-25) } },
+    [{ pool: '5h', detectedAt: at(-1) }], now
+  ).verdict, 'silent_local_reset')
   assert.equal(result({ status: 'recently_reset', generated_at: at(-26) }, [-73, 1]), 'monitoring')
   assert.equal(result({ active_announcement: { expected_window_end: at(-1) } }), 'monitoring')
   assert.equal(result({ status: 'high' }), 'monitoring')
 })
 
-test('reset radar HTTP proxy only reads the configured feed after opt-in, never in demo', async t => {
-  async function listen(server) {
-    server.listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    t.after(() => server.close())
-    return 'http://127.0.0.1:' + server.address().port
+test('reset radar verifies only matching pools, even when a different pool reset more recently', () => {
+  const now = Date.now()
+  const ago = hours => new Date(now - hours * 3600000).toISOString()
+  const confirmed = scope => ({ event_type: 'confirmed_reset', scope, published_at: ago(1) })
+  for (const [scope, pool, other] of [['weekly', '7d', '5h'], ['5h', '5h', '7d']]) {
+    const remote = { status: 'recently_reset', generated_at: ago(1), last_confirmed_reset: confirmed(scope) }
+    const match = { pool, detectedAt: ago(2) }
+    const newer = { pool: other, detectedAt: ago(1) }
+    assert.equal(buildCrossCheck(remote, [newer], now).verdict, 'announced_unconfirmed')
+    assert.equal(buildCrossCheck(remote, [newer, { ...match, detectedAt: ago(25) }], now).verdict, 'announced_unconfirmed')
+    assert.deepEqual(buildCrossCheck(remote, [newer, match], now), { verdict: 'verified_active', localReset: match })
+    for (const broad of ['all', 'unknown', 'plus', 'pro']) {
+      assert.equal(buildCrossCheck({ recent_signals: [confirmed(broad)] }, [match], now).verdict, 'verified_active')
+    }
   }
+})
+
+test('reset radar expires cached status-only confirmations 24 hours after fetching', async t => {
+  const start = Date.now()
+  let now = start
+  t.mock.method(Date, 'now', () => now)
+  const remote = { schema_version: 1, status: 'recently_reset' }
+  const client = createResetRadarClient({ fetchImpl: async () =>
+    now === start ? Response.json(remote) : new Response(null, { status: 503 }) })
+  const get = () => client.get({ enabled: true, url: 'https://example.org/feed.json', unexpectedResets: [{ detectedAt: new Date(now).toISOString() }] })
+  assert.equal((await get()).verdict, 'verified_active')
+  now += 86400000
+  assert.equal((await get()).verdict, 'verified_active')
+  now++
+  const stale = await get()
+  assert.equal(stale.stale, true)
+  assert.equal(stale.fetchedAt, start)
+  assert.equal(stale.verdict, 'silent_local_reset')
+  assert.equal(buildCrossCheck({ ...remote, generated_at: new Date(start).toISOString() }, [], now, now).verdict, 'monitoring')
+
+  // HTTP 304 revalidation refreshes fetchedAt without extending a status-only confirmation past 24h from first observation.
+  now = start
+  const client304 = createResetRadarClient({ fetchImpl: async () =>
+    now === start
+      ? new Response(JSON.stringify(remote), { status: 200, headers: { ETag: '"v1"' } })
+      : new Response(null, { status: 304 }) })
+  const get304 = () => client304.get({ enabled: true, url: 'https://example.org/feed.json', unexpectedResets: [{ detectedAt: new Date(now).toISOString() }] })
+  assert.equal((await get304()).verdict, 'verified_active')
+  now += 12 * 3600000
+  assert.equal((await get304()).verdict, 'verified_active')
+  now += 12 * 3600000 + 1
+  const expired304 = await get304()
+  assert.equal(expired304.fetchedAt, now)
+  assert.equal(expired304.verdict, 'silent_local_reset')
+
+  // Structurally unchanged HTTP 200 payload with reordered keys also preserves observedAt; inconsistent prob_24h > prob_48h is rejected.
+  now = start
+  const client200 = createResetRadarClient({ fetchImpl: async () =>
+    now === start
+      ? Response.json({ schema_version: 1, status: 'recently_reset' })
+      : Response.json({ status: 'recently_reset', schema_version: 1 }) })
+  const get200 = () => client200.get({ enabled: true, url: 'https://example.org/feed.json', unexpectedResets: [{ detectedAt: new Date(now).toISOString() }] })
+  assert.equal((await get200()).verdict, 'verified_active')
+  now += 24 * 3600000 + 1
+  const expired200 = await get200()
+  assert.equal(expired200.fetchedAt, now)
+  assert.equal(expired200.verdict, 'silent_local_reset')
+
+  const invalidProbClient = createResetRadarClient({ fetchImpl: async () =>
+    Response.json({ schema_version: 1, prediction: { prob_24h: 0.8, prob_48h: 0.3 } }) })
+  assert.equal((await invalidProbClient.get({ enabled: true, url: 'https://example.org/feed.json' })).error?.code, 'invalid_feed')
+})
+
+async function listen(t, server) {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  return 'http://127.0.0.1:' + server.address().port
+}
+
+test('reset radar HTTP proxy honors disk feed changes and revocation during a scan', async t => {
   const requests = []
-  const feed = await listen(http.createServer((req, res) => {
+  const feed = await listen(t, http.createServer((req, res) => {
+    requests.push(req.url)
+    res.end(JSON.stringify({ schema_version: 1 }))
+  }))
+  const writer = createSettingsStore(path.join(tempDir(t), 'settings.json'))
+  writer.save({ resetRadarEnabled: true, resetRadarUrl: feed + '/old' })
+  const store = createSettingsStore(writer.file)
+  let patch
+  const scanner = { async scan() { writer.save(patch); return {} } }
+  const base = await listen(t, createServer({ demo: false, store, scanner }))
+  const get = async () => (await fetch(base + '/api/reset-radar?refresh=1')).json()
+  patch = { resetRadarUrl: feed + '/new' }
+  assert.equal((await get()).enabled, true)
+  patch = { resetRadarEnabled: false }
+  assert.equal((await get()).enabled, false)
+  assert.deepEqual(requests, ['/new'])
+  assert.equal(store.get().resetRadarEnabled, false)
+  store.save({ resetRadarEnabled: true })
+  fs.writeFileSync(writer.file, '{')
+  assert.equal(store.get({ fresh: true }).resetRadarEnabled, false)
+  // Saving an unrelated setting after file deletion/corruption must never resurrect cached radar consent.
+  store.save({ resetRadarEnabled: true, resetRadarUrl: 'https://example.org/custom.json' })
+  fs.rmSync(store.file, { force: true })
+  const afterTheme = store.save({ theme: 'light' })
+  assert.equal(afterTheme.theme, 'light')
+  assert.equal(afterTheme.resetRadarEnabled, false)
+  assert.equal(afterTheme.resetRadarUrl, 'https://codex-reset.com')
+})
+
+test('reset radar HTTP proxy only reads the configured feed after opt-in, never in demo', async t => {
+  const requests = []
+  const feed = await listen(t, http.createServer((req, res) => {
     requests.push([req.method, req.url, req.headers['if-none-match']])
     if (req.headers['if-none-match']) return res.writeHead(304).end()
     res.writeHead(200, { ETag: '"test"' }).end(JSON.stringify({ schema_version: 1, status: 'recently_reset' }))
@@ -206,7 +561,7 @@ test('reset radar HTTP proxy only reads the configured feed after opt-in, never 
   for (const demo of [false, true]) {
     requests.length = 0
     const store = createMemorySettingsStore({ resetRadarUrl: feed })
-    const base = await listen(createServer({ demo, store, scanner: createDemoScanner() }))
+    const base = await listen(t, createServer({ demo, store, scanner: createDemoScanner() }))
     const get = async route => (await fetch(base + '/api/' + route)).json()
     const save = patch => fetch(base + '/api/settings', { method: 'POST', body: JSON.stringify(patch) })
     const overview = await get('overview')
@@ -686,8 +1041,146 @@ test('multi-model turn attribution, multi-writer settings store, 52-week heatmap
   const reloaded = createSettingsStore(sFile).get()
   assert.equal(reloaded.theme, 'light')
   assert.equal(reloaded.currency, 'USD')
+  // Barrier-synchronized OS processes race on a dead-PID stale lock with single writes each so lost updates cannot be masked.
+  storeA.save({ resetRadarEnabled: true, locale: 'zh-CN', theme: 'light' })
+  fs.writeFileSync(`${sFile}.lock`, '999999999:dead-token', 'utf8')
+  const goFile = path.join(dir, 'barrier.go')
+  const patches = [{ resetRadarEnabled: false }, { locale: 'en' }, { theme: 'dark' }]
+  const readyFiles = patches.map((_, i) => path.join(dir, `ready-${i}`))
+  const workerScript = `const fs = require('node:fs');
+    const { createSettingsStore } = require(${JSON.stringify(path.resolve('backend/settings-store.js'))});
+    const store = createSettingsStore(${JSON.stringify(sFile)});
+    const deadline = Date.now() + 6000;
+    fs.writeFileSync(process.argv[2], '1');
+    while (!fs.existsSync(process.argv[3])) {
+      if (Date.now() > deadline) process.exit(2);
+    }
+    store.save(JSON.parse(process.argv[1]));`
+  const spawned = []
+  t.after(() => spawned.forEach(c => { try { c.kill() } catch {} }))
+  const children = patches.map((patch, i) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', workerScript, JSON.stringify(patch), readyFiles[i], goFile], { stdio: 'ignore' })
+    spawned.push(child)
+    child.on('exit', code => code === 0 ? resolve() : reject(new Error(`worker exit ${code}`)))
+    child.on('error', reject)
+  }))
+  const waitStart = Date.now()
+  while (!readyFiles.every(f => fs.existsSync(f))) {
+    if (Date.now() - waitStart > 5000) throw new Error('workers failed to reach barrier')
+    await new Promise(r => setTimeout(r, 10))
+  }
+  fs.writeFileSync(goFile, 'go')
+  await Promise.all(children)
+  const afterRace = createSettingsStore(sFile).get()
+  assert.equal(afterRace.resetRadarEnabled, false)
+  assert.equal(afterRace.locale, 'en')
+  assert.equal(afterRace.theme, 'dark')
+  assert.equal(fs.existsSync(`${sFile}.lock`), false)
+  assert.equal(fs.existsSync(`${sFile}.lock.reclaim`), false)
+})
 
-  // 2. Multi-model turn splits usage accurately across models in consumption summary
+test('manual update checker compares semver, revalidates with ETag 304, rejects drafts/untrusted URLs, and stays offline in demo', async t => {
+  assert.equal(compareSemver('1.4.0', '1.3.0'), 1)
+  assert.equal(compareSemver('v1.3.0', '1.3.0'), 0)
+  assert.equal(compareSemver('1.3.0-rc.1', '1.3.0'), -1)
+  assert.equal(compareSemver('1.10.0', '1.9.9'), 1)
+  assert.equal(compareSemver('not-a-ver', '1.3.0'), null)
+
+  let now = Date.parse('2026-12-14T14:00:00Z')
+  t.mock.method(Date, 'now', () => now)
+  const calls = []
+  let handler = () => new Response(JSON.stringify({
+    tag_name: 'v1.4.0',
+    name: 'v1.4.0 — Reset Radar',
+    html_url: 'https://github.com/linqopsx/codex-usage-monitor/releases/tag/v1.4.0',
+    published_at: '2026-12-14T13:00:00Z',
+    draft: false,
+    prerelease: false,
+    assets: [{ browser_download_url: 'https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.4.0/codex-usage-monitor-1.4.0.tgz' }]
+  }), { status: 200, headers: { ETag: '"rel-140"' } })
+
+  const checker = createUpdateChecker({
+    currentVersion: '1.3.0',
+    timeoutMs: 40,
+    cooldownMs: 60000,
+    fetchImpl: async (url, options) => {
+      calls.push({ url, headers: options.headers })
+      return handler(url, options)
+    }
+  })
+
+  const first = await checker.check()
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].headers['User-Agent'].startsWith('codex-usage-monitor/1.3.0'))
+  assert.equal(first.status, 'update_available')
+  assert.equal(first.updateAvailable, true)
+  assert.equal(first.latestVersion, '1.4.0')
+  assert.equal(first.releaseUrl, 'https://github.com/linqopsx/codex-usage-monitor/releases/tag/v1.4.0')
+  assert.equal(first.upgradeCommand, 'npx https://github.com/linqopsx/codex-usage-monitor/releases/download/v1.4.0/codex-usage-monitor-1.4.0.tgz')
+
+  // Cooldown suppresses duplicate rapid clicks.
+  const cached = await checker.check()
+  assert.equal(calls.length, 1)
+  assert.equal(cached.latestVersion, '1.4.0')
+
+  // After cooldown, sends If-None-Match and honors 304 Not Modified cleanly.
+  now += 60001
+  handler = () => new Response(null, { status: 304 })
+  const revalidated = await checker.check()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].headers['If-None-Match'], '"rel-140"')
+  assert.equal(revalidated.status, 'update_available')
+  assert.equal(revalidated.error, null)
+
+  // Releases without a tarball asset return upgradeCommand: null (never invent an alias URL); untrusted html_url is sanitized.
+  now += 60001
+  handler = () => Response.json({ tag_name: 'v1.3.0', html_url: 'https://evil.example/phish', draft: false, prerelease: false })
+  const upToDate = await checker.check()
+  assert.equal(upToDate.status, 'up_to_date')
+  assert.equal(upToDate.updateAvailable, false)
+  assert.equal(upToDate.upgradeCommand, null)
+  assert.equal(upToDate.releaseUrl, RELEASES_PAGE)
+
+  now += 60001
+  handler = () => Response.json({ tag_name: 'v2.0.0-beta.1', html_url: RELEASES_PAGE, prerelease: false })
+  assert.equal((await checker.check()).error?.code, 'invalid_release')
+
+  // When api.github.com returns 403 rate limit, fallback to public /releases/latest 302 Location resolves the tag cleanly.
+  now += 60001
+  handler = url => url.includes('api.github.com')
+    ? new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0' } })
+    : new Response(null, { status: 302, headers: { location: 'https://github.com/linqopsx/codex-usage-monitor/releases/tag/v1.5.0' } })
+  const viaRedirect = await checker.check()
+  assert.equal(viaRedirect.error, null)
+  assert.equal(viaRedirect.status, 'update_available')
+  assert.equal(viaRedirect.latestVersion, '1.5.0')
+  assert.equal(viaRedirect.upgradeCommand, null)
+
+  // When both api.github.com and redirect fail, 403 primary rate limit honors x-ratelimit-reset cooldown.
+  now += 60001
+  const resetSec = Math.floor((now + 180000) / 1000)
+  handler = url => url.includes('api.github.com')
+    ? new Response(null, { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(resetSec) } })
+    : new Response(null, { status: 503 })
+  const limited = await checker.check()
+  assert.equal(limited.error?.code, 'rate_limited')
+  const countAtLimit = calls.length
+  now += 60001
+  assert.equal((await checker.check()).error?.code, 'rate_limited')
+  assert.equal(calls.length, countAtLimit)
+
+  // Demo server endpoint never contacts GitHub and returns demo status cleanly.
+  const demoUrl = await listen(t, createServer({ demo: true }))
+  const demoRes = await fetch(`${demoUrl}/api/check-update`, { method: 'POST' })
+  assert.equal(demoRes.status, 200)
+  const demoBody = await demoRes.json()
+  assert.equal(demoBody.demo, true)
+  assert.equal(demoBody.status, 'demo')
+  assert.equal(demoBody.updateAvailable, false)
+})
+
+test('multi-model turn attribution, 52-week heatmap, and Share Card SVG 1.1', async t => {
+  const dir = tempDir(t)
   fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true })
   const now = Date.now()
   const rec = (ms, type, payload) => JSON.stringify({ timestamp: new Date(now + ms).toISOString(), type, payload })
