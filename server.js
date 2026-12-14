@@ -11,18 +11,20 @@ const assets = new Map([
   ['/favicon.ico', ['assets/logo.svg', 'image/svg+xml']],
   ['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/app.css', ['app.css', 'text/css']]
 ])
-const setupPage = `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+const setupPage = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Codex Usage Monitor · 构建面板</title>
+<title>Codex Usage Monitor · Build Required</title>
 <style>
   :root { color-scheme: light dark; font: 16px/1.6 system-ui,sans-serif }
   body { max-width: 34rem; margin: 12vh auto; padding: 0 1.25rem }
   h1 { font-size: 1.5rem } code { display: block; padding: 1rem; border-radius: .75rem; background: #3b96ff20 }
+  .zh { opacity: .72; font-size: .92rem }
 </style>
 <img src="/favicon.ico" width="48" height="48" alt="">
-<h1>Codex Usage Monitor</h1><p>本地服务已启动。请在源码目录运行以下命令构建监控面板：</p>
+<h1>Codex Usage Monitor</h1><p>Local server is running. Build the dashboard bundle from the source directory:</p>
 <code>pnpm install && pnpm run build</code>
-<p>构建完成后，<a href="/">重新加载面板</a>。</p></html>`
+<p>Once built, <a href="/">reload the dashboard</a>.</p>
+<p class="zh">本地服务已启动，请先在源码目录运行上方构建命令，完成后刷新页面。</p></html>`
 
 function json(res, value, status = 200) {
   const body = JSON.stringify(value)

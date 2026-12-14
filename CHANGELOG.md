@@ -7,8 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- Bilingual documentation (`README.md` in English + `README.zh-CN.md` in Simplified Chinese) with architecture overview diagram.
-- Open-source maintainer governance files (`CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, GitHub issue & PR templates).
+- Built-in **English / 简体中文** bilingual UI with browser locale auto-detection, `?lang=` override, and persisted `locale` setting in Control Center.
+- Cross-platform GitHub Actions CI matrix (`ubuntu-latest`, `windows-latest`, `macos-latest`) verifying build and test suites.
+- Adaptive dark/light SVG architecture diagrams (`docs/architecture-*.svg`) and English UI preview screenshots.
+- Bilingual documentation (`README.md` in English + `README.zh-CN.md` in Simplified Chinese) and open-source maintainer governance files (`CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, GitHub issue & PR templates).
+- npm packaging whitelist (`files`) and `prepublishOnly` build hook for `npx codex-usage-monitor` readiness.
 
 ### Fixed
 - Sync updated runtime files into existing Codex plugin cache copies during plugin installation (`install-codex-plugin.mjs`).

@@ -1,10 +1,9 @@
 # Codex Usage Monitor
 
 <p align="left">
+  <a href="https://github.com/linqopsx/codex-usage-monitor/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/linqopsx/codex-usage-monitor/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/linqopsx/codex-usage-monitor/releases"><img alt="Release" src="https://img.shields.io/github/v/release/linqopsx/codex-usage-monitor?style=flat-square&color=10B981" /></a>
   <img alt="Node.js 24+" src="https://img.shields.io/badge/Node.js-24%2B-339933?style=flat-square&logo=node.js&logoColor=white" />
-  <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" />
-  <img alt="UI" src="https://img.shields.io/badge/UI-%40lec--space%2Fui-0071E3?style=flat-square" />
   <a href="./LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" /></a>
 </p>
 

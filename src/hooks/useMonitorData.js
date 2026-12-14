@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from '@lec-space/ui/toast'
+import { resolveLang } from '../utils/i18n'
 
 async function request(route, options) {
   const response = await fetch('/api/' + route, options)
-  if (!response.ok) throw new Error(`请求失败 (${response.status})`)
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
   return response.json()
 }
 
@@ -20,6 +21,8 @@ export function useMonitorData(view) {
   const active = useRef(null)
   const revision = useRef(0)
   const settings = Object.assign({}, overview?.settings, ...pending)
+  const isEn = resolveLang(settings.locale) !== 'zh-CN'
+  const tr = (en, zh) => (isEn ? en : zh)
   const sessions = overview?.sessions ?? []
   const auto = sessions.find(s => s.isActive) || sessions.find(s => s.source === 'vscode') || sessions[0]
   const session = sessions.find(s => s.id === pinned) || auto
@@ -43,11 +46,14 @@ export function useMonitorData(view) {
       pin(id => id && data.sessions.some(s => s.id === id) ? id : '')
       return true
     } catch (err) {
-      if (!controller.signal.aborted) setError(`无法刷新本地数据：${err.message}`)
+      if (!controller.signal.aborted) {
+        const en = resolveLang(overview?.settings?.locale) !== 'zh-CN'
+        setError(en ? `Unable to refresh local data: ${err.message}` : `无法刷新本地数据：${err.message}`)
+      }
     } finally {
       if (active.current === controller) active.current = null
     }
-  }, [])
+  }, [overview?.settings?.locale])
 
   useEffect(() => {
     if (paused || hidden || stopped) return
@@ -75,11 +81,12 @@ export function useMonitorData(view) {
         const saved = await request('settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) })
         revision.current++
         setOverview(old => ({ ...old, settings: saved }))
-        toast.success('设置已保存')
+        const nextEn = resolveLang(saved.locale) !== 'zh-CN'
+        toast.success(nextEn ? 'Settings saved' : '设置已保存')
         if (patch.pricingOverrides) await refresh()
         return true
       } catch (err) {
-        toast.error(`保存失败：${err.message}`)
+        toast.error(tr(`Failed to save: ${err.message}`, `保存失败：${err.message}`))
         return false
       } finally {
         setPending(p => p.filter(item => item !== patch))
@@ -91,15 +98,15 @@ export function useMonitorData(view) {
   async function rescan() {
     try {
       await request('rescan', { method: 'POST' })
-      if (await refresh()) toast.success('全量扫描完成')
-    } catch (err) { toast.error(`重扫失败：${err.message}`) }
+      if (await refresh()) toast.success(tr('Full rescan complete', '全量扫描完成'))
+    } catch (err) { toast.error(tr(`Rescan failed: ${err.message}`, `重扫失败：${err.message}`)) }
   }
 
   async function shutdown() {
     try {
       await request('shutdown', { method: 'POST' })
       setStopped(true)
-    } catch (err) { toast.error(`停止失败：${err.message}`) }
+    } catch (err) { toast.error(tr(`Shutdown failed: ${err.message}`, `停止失败：${err.message}`)) }
   }
 
   return { overview, settings, updateSettings, session, auto, pinned, pin, paused, setPaused,

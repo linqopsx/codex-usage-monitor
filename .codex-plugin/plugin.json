@@ -17,9 +17,9 @@
     "capabilities": ["Interactive", "Read"],
     "websiteURL": "https://github.com/linqopsx/codex-usage-monitor",
     "defaultPrompt": [
-      "打开 Codex Usage Monitor 用量监控面板",
-      "查看当前 5 小时和每周剩余额度及消耗速率预测",
-      "统计我最近 7 天的 Codex Token 消耗与预估费用"
+      "Open the Codex Usage Monitor dashboard",
+      "Check my 5-hour and weekly quota balance and depletion pace",
+      "Summarize my Codex token usage and estimated cost over the last 7 days"
     ],
     "brandColor": "#3B96FF",
     "composerIcon": "./assets/logo.svg",

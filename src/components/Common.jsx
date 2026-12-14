@@ -4,7 +4,8 @@ import { SegmentedControl } from '@lec-space/ui/segmented-control'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@lec-space/ui/tooltip'
 import { Empty } from '@lec-space/ui/empty'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@lec-space/ui/table'
-import { exact, fmtCurrency, fmtPercent, hitRate } from '../utils/format'
+import { fmtCurrency, fmtPercent, hitRate } from '../utils/format'
+import { useI18n } from '../utils/i18n'
 
 export function Panel({ title, action, icon: Icon, children, className = '' }) {
   return <Card padding="none" className={'panel ' + className}>
@@ -30,10 +31,20 @@ export function Metric({ label, value, children }) {
 }
 
 export function ModelsTable({ models, settings, details = false }) {
-  if (!models.length) return <Empty title="暂无模型记录" size="sm" />
-  const headings = ['模型', details ? 'API 调用' : '调用轮次', details ? '输入' : '新输入', '缓存读', '输出',
-    ...(details ? ['推理'] : []), '缓存率', '预估费用', '缓存节省']
-  return <Table compact stickyHeader maxHeight={440} aria-label="模型汇总">
+  const { t, exact } = useI18n()
+  if (!models.length) return <Empty title={t('No model records', '暂无模型记录')} size="sm" />
+  const headings = [
+    t('Model', '模型'),
+    details ? t('API Calls', 'API 调用') : t('Turns', '调用轮次'),
+    details ? t('Input', '输入') : t('Uncached', '新输入'),
+    t('Cached', '缓存读'),
+    t('Output', '输出'),
+    ...(details ? [t('Reasoning', '推理')] : []),
+    t('Cache Hit', '缓存率'),
+    t('Est. Cost', '预估费用'),
+    t('Saved', '缓存节省')
+  ]
+  return <Table compact stickyHeader maxHeight={440} aria-label={t('Model summary', '模型汇总')}>
     <TableHeader><TableRow>{headings.map(h => <TableHead key={h}>{h}</TableHead>)}</TableRow></TableHeader>
     <TableBody>{models.map(({ model, calls, usage: u, costUsd, savedUsd }) => <TableRow key={model}>
       <TableCell>{model}</TableCell><TableCell>{calls}</TableCell>

@@ -1,6 +1,6 @@
 import '@lec-space/ui/styles'
 import './styles/app.css'
-import { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { UIProvider } from '@lec-space/ui/provider'
 import { ToastRegion } from '@lec-space/ui/toast'
@@ -13,6 +13,7 @@ import { OverviewView } from './views/OverviewView'
 import { ConsumptionView } from './views/ConsumptionView'
 import { DetailsView } from './views/DetailsView'
 import { SettingsView } from './views/SettingsView'
+import { I18nContext, createI18n, resolveLang } from './utils/i18n'
 
 const views = { overview: OverviewView, consumption: ConsumptionView, details: DetailsView, settings: SettingsView }
 
@@ -20,8 +21,12 @@ function App() {
   const [view, setView] = useState('overview')
   const data = useMonitorData(view)
   const { settings, overview, stopped, error, refresh } = data
+  const lang = resolveLang(settings.locale)
+  const i18n = useMemo(() => createI18n(lang), [lang])
+  const { t } = i18n
   const View = views[view]
   useLayoutEffect(() => {
+    document.documentElement.lang = lang
     const root = document.documentElement.style
     root.setProperty('--lg-brand', settings.accentColor || '#3b96ff')
     root.setProperty('--lg-ring', 'var(--lg-brand)')
@@ -35,7 +40,7 @@ function App() {
     syncChrome()
     mq?.addEventListener?.('change', syncChrome)
     return () => mq?.removeEventListener?.('change', syncChrome)
-  }, [settings.accentColor, settings.fontScale, settings.theme])
+  }, [lang, settings.accentColor, settings.fontScale, settings.theme])
   function navigate(next) {
     setView(next)
     window.scrollTo(0, 0)
@@ -44,17 +49,20 @@ function App() {
     data.pin(id)
     navigate('overview')
   }
-  return <UIProvider locale="zh-CN" colorScheme={settings.theme || 'dark'} syncDocumentTheme>
-    {stopped ? <Empty title="本地监控服务已停止" description="运行 Start.ps1 重新启动服务，然后刷新此页面。" /> : <>
-      <Header {...data} view={view} navigate={navigate} />
-      <main className="container">
-        {error && <Callout tone="danger" action={<Button onClick={refresh}>重试</Button>}>{error}</Callout>}
-        {overview ? <View {...data} inspect={inspect} key={view === 'details' ? data.session?.id : view} /> :
-          !error && <Empty title="正在读取 Codex 日志…" />}
-      </main>
-    </>}
-    <ToastRegion />
-  </UIProvider>
+  return <I18nContext.Provider value={i18n}>
+    <UIProvider locale={lang === 'zh-CN' ? 'zh-CN' : 'en-US'} colorScheme={settings.theme || 'dark'} syncDocumentTheme>
+      {stopped ? <Empty title={t('Local monitor service stopped', '本地监控服务已停止')}
+        description={t('Restart the service via CLI or Start.ps1, then refresh this page.', '运行 Start.ps1 重新启动服务，然后刷新此页面。')} /> : <>
+        <Header {...data} view={view} navigate={navigate} />
+        <main className="container">
+          {error && <Callout tone="danger" action={<Button onClick={refresh}>{t('Retry', '重试')}</Button>}>{error}</Callout>}
+          {overview ? <View {...data} inspect={inspect} key={view === 'details' ? data.session?.id : view} /> :
+            !error && <Empty title={t('Reading Codex session logs…', '正在读取 Codex 日志…')} />}
+        </main>
+      </>}
+      <ToastRegion />
+    </UIProvider>
+  </I18nContext.Provider>
 }
 
 createRoot(document.getElementById('root')).render(<App />)

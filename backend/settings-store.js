@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto')
 const { cleanOverrides } = require('./pricing')
 
 const defaults = {
-  theme: 'dark', accentColor: '#3b96ff', fontScale: 'md', currency: 'CNY', exchangeRate: 7.25,
+  locale: 'auto', theme: 'dark', accentColor: '#3b96ff', fontScale: 'md', currency: 'CNY', exchangeRate: 7.25,
   refreshInterval: 5, quotaDisplayMode: 'remaining', autoOpenDocked: false, pricingOverrides: {}
 }
 
@@ -14,6 +14,7 @@ function validate(value, previous = defaults) {
   const clamp = (key, min, max) => Number.isFinite(value[key]) ?
     Math.max(min, Math.min(max, value[key])) : previous[key]
   return {
+    locale: choice('locale', ['auto', 'en', 'zh-CN']),
     theme: choice('theme', ['dark', 'light', 'system']),
     accentColor: typeof value.accentColor === 'string' && /^#[\da-f]{6}$/i.test(value.accentColor)
       ? value.accentColor : previous.accentColor,

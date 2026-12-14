@@ -216,12 +216,15 @@ test('local Codex logs and loopback HTTP endpoints', async t => {
   assert.match(await csv.text(), /^sessionId,name,project,source,turnId,.*totalTokens,costUsd,/)
   const exported = await get('/api/export?format=json&range=all&source=all')
   assert.equal(sum(exported, row => row.totalTokens), sum(sessions, s => s.usage.totalTokens))
-  const saved = await post('/api/settings', { theme: 'light', refreshInterval: -1, accentColor: 'bad',
+  const saved = await post('/api/settings', { locale: 'en', theme: 'light', refreshInterval: -1, accentColor: 'bad',
     pricingOverrides: { [astra]: { input: 1, cachedInput: 1, output: 1 } } })
+  assert.equal(saved.locale, 'en')
   assert.equal(saved.theme, 'light')
   assert.equal(saved.refreshInterval, 1)
   assert.equal(saved.accentColor, '#3b96ff')
-  assert.deepEqual(createSettingsStore(file).get(), saved)
+  const invalidLocale = await post('/api/settings', { locale: 'fr-FR' })
+  assert.equal(invalidLocale.locale, 'en')
+  assert.deepEqual(createSettingsStore(file).get(), invalidLocale)
   const changed = await get('/api/overview')
   for (const m of changed.sessions.flatMap(s => s.models).filter(m => m.model === astra)) {
     near(m.costUsd, (m.usage.inputTokens + m.usage.outputTokens) / 1e6)

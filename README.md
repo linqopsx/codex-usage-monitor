@@ -1,10 +1,9 @@
 # Codex Usage Monitor
 
 <p align="left">
+  <a href="https://github.com/linqopsx/codex-usage-monitor/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/linqopsx/codex-usage-monitor/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/linqopsx/codex-usage-monitor/releases"><img alt="Release" src="https://img.shields.io/github/v/release/linqopsx/codex-usage-monitor?style=flat-square&color=10B981" /></a>
   <img alt="Node.js 24+" src="https://img.shields.io/badge/Node.js-24%2B-339933?style=flat-square&logo=node.js&logoColor=white" />
-  <img alt="React 19" src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" />
-  <img alt="UI @lec-space/ui" src="https://img.shields.io/badge/UI-%40lec--space%2Fui-0071E3?style=flat-square" />
   <a href="./LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" /></a>
 </p>
 
@@ -23,12 +22,12 @@ Built to adapt seamlessly between the **Codex Desktop built-in right side panel 
 <table>
   <tr>
     <td width="68%" valign="top">
-      <p align="center"><b>Desktop Wide Mode (Dark · 1140×780)</b></p>
-      <img src="docs/preview-desktop-dark.png" alt="Desktop Dark Dashboard" />
+      <p align="center"><b>Desktop · Dark (1140×780)</b></p>
+      <img src="docs/preview-desktop-dark-en.png" alt="Desktop Dark Dashboard (English)" />
     </td>
     <td width="32%" valign="top">
-      <p align="center"><b>Compact Side Panel Mode (Light · 400×800)</b></p>
-      <img src="docs/preview-sidepanel-light.png" alt="Side Panel Light Dashboard" />
+      <p align="center"><b>Side Panel · Light (400×800)</b></p>
+      <img src="docs/preview-sidepanel-light-en.png" alt="Side Panel Light Dashboard (English)" />
     </td>
   </tr>
 </table>
@@ -37,18 +36,13 @@ Built to adapt seamlessly between the **Codex Desktop built-in right side panel 
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  Logs["Local Codex Logs\n~/.codex/sessions/*.jsonl"] --> Scanner["Incremental Scanner\n(mtimeMs, size) cache · <10ms hot scan"]
-  Scanner --> Pricing["Pricing Engine\nTiered models, cache savings & overrides"]
-  Scanner --> Pace["Quota Pace Engine\n5h / weekly depletion forecast"]
-  Scanner --> Guardian["Guardian Deduplicator\nresponse_id isolated safety ledger"]
-  Pricing & Pace & Guardian --> Server["Loopback HTTP Server\n127.0.0.1:48731 · Zero framework"]
-  Pricing & Pace & Guardian --> CLI["Cross-Platform CLI\nstatus · summary · open · stop"]
-  Server --> UI["React 19 Dashboard\nOverview · Consumption · Details · Settings"]
-  Hook["Codex SessionStart Hook\n& Built-in Skill"] --> Server
-  Hook --> CLI
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/architecture-light.svg" />
+    <img alt="Codex Usage Monitor Architecture" src="./docs/architecture-dark.svg" width="100%" />
+  </picture>
+</p>
 
 ---
 
@@ -72,7 +66,7 @@ flowchart LR
 - Sortable turn table: expand any turn to inspect aggregated tool-call counts and individual underlying API `steps`.
 
 ### 4. Control Center (`Settings`)
-- **Appearance & Behavior**: Dark / Light / System theme, custom accent color, font scale, default quota view, and visibility-aware auto-refresh (pauses polling in hidden tabs).
+- **Appearance, Language & Behavior**: Built-in **English / 简体中文** UI (auto-detects browser locale or toggle in Settings), Dark / Light / System theme, custom accent color, font scale, default quota view, and visibility-aware auto-refresh (pauses polling in hidden tabs).
 - **Pricing & Currency**: Configurable currency (`USD` / `CNY`), exchange rate, built-in pricing catalog across OpenAI/Codex models (including long-context tiers), and per-model custom overrides.
 - **Scanner Diagnostics**: Incremental `(mtimeMs, size)` cache metrics (`<10ms` warm scans), forced full rescan, and graceful server shutdown.
 
